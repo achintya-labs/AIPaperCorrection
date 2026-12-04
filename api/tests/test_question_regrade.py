@@ -140,9 +140,9 @@ def test_orphaned_reevaluations_are_requeued(storage, client):
     exam_id, sid, grades = graded_paper(storage, client)
     client.post(f"/grades/{grades['1']['id']}/regrade", json={})
     with TestSession() as s:
-        assert queue.claim_next_regrade(s, "w1").regrade_status == "processing"
+        assert [g.regrade_status for g in queue.claim_next_regrade(s, "w1")] == ["processing"]
         assert queue.recover_own(s, "w1") == 1
-        assert queue.claim_next_regrade(s, "w2") is not None
+        assert queue.claim_next_regrade(s, "w2")
         assert queue.recover_stale(s, timedelta(seconds=-1)) == 1
 
 
@@ -188,3 +188,27 @@ def test_bulk_reevaluation_of_chosen_questions_across_papers(storage, client):
     assert client.post("/submissions/bulk/regrade-questions", json={**body, "rubric_version": 9}).status_code == 422
     assert client.post("/submissions/bulk/regrade-questions", json={**body, "submission_ids": [999]}).status_code == 404
     assert client.post("/submissions/bulk/regrade-questions", json={**body, "question_numbers": []}).status_code == 422
+
+
+def test_several_questions_of_one_paper_are_evaluated_in_one_call(storage, client):
+    exam_id, sid, grades = graded_paper(storage, client)
+    add_rubric_v2(exam_id)
+    r = client.post("/submissions/bulk/regrade-questions", json={"submission_ids": [sid], "question_numbers": ["1", "2"]})
+    assert r.json()["queued"] == 2
+    spy = Spy()
+    assert run(storage, spy) is True
+    assert spy.calls == [([1, 2], ["1", "2"])]  # one call: each page sent once, both questions together
+    g = {x["question_number"]: x for x in client.get(f"/submissions/{sid}/detail").json()["grades"]}
+    assert all(x["regrade_status"] is None and x["rubric_version"] == 2 and x["version"] == 2 for x in g.values())
+    assert run(storage) is False
+
+
+def test_paper_list_shows_how_many_questions_are_being_reevaluated(storage, client):
+    exam_id, sid, grades = graded_paper(storage, client)
+    add_rubric_v2(exam_id)
+    listed = lambda: client.get(f"/submissions?exam_id={exam_id}").json()[0]["regrading"]
+    assert listed() == 0
+    client.post(f"/grades/{grades['1']['id']}/regrade", json={})
+    assert listed() == 1
+    run(storage)
+    assert listed() == 0

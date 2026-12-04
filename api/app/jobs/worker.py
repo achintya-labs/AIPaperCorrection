@@ -38,8 +38,8 @@ def run_once(
             log.info("submission %s -> %s", sub.id, sub.status.value)
             return True
         regrade = queue.claim_next_regrade(db, wid_val)
-        if regrade is not None:
-            log.info("re-evaluating question of grade %s (submission %s)", regrade.id, regrade.submission_id)
+        if regrade:
+            log.info("re-evaluating %d question(s) of submission %s", len(regrade), regrade[0].submission_id)
             queue.process_regrade(db, regrade, provider, storage, settings)
             return True
         split_job = queue.claim_next_split(db, wid_val)

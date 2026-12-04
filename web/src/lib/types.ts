@@ -46,6 +46,8 @@ export interface Submission {
   max_score: number | null;
   /** Rubric versions the paper's grades were evaluated on (several after single-question re-evaluations). */
   rubric_versions: number[];
+  /** Questions currently queued or being re-evaluated. */
+  regrading: number;
 }
 export interface Page {
   index: number;

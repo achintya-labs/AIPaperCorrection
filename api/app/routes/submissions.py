@@ -47,6 +47,8 @@ class SubmissionOut(BaseModel):
     max_score: float | None = None
     # Which rubric versions the paper's grades were evaluated on (more than one after single questions were re-evaluated)
     rubric_versions: list[int] = []
+    # Questions of this paper waiting for, or in, a single-question re-evaluation (the paper's status stays as it was)
+    regrading: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -173,6 +175,7 @@ def list_submissions(
                 Grade.submission_id,
                 func.count().label("total"),
                 func.sum(case((Grade.status != GradeStatus.pending, 1), else_=0)).label("reviewed"),
+                func.sum(case((Grade.regrade_status.in_(("queued", "processing")), 1), else_=0)).label("regrading"),
                 func.min(Grade.ai_confidence).label("min_conf"),
                 func.sum(func.coalesce(Grade.final_score, Grade.ai_score, 0.0)).label("score_total"),
                 func.sum(Question.max_points).label("max_score"),
@@ -197,6 +200,7 @@ def list_submissions(
         item.rubric_versions = sorted(versions.get(s.id, ()))
         if p := progress.get(s.id):
             item.grades_total, item.grades_reviewed = p.total, int(p.reviewed or 0)
+            item.regrading = int(p.regrading or 0)
             item.min_confidence = p.min_conf
             if p.total:
                 item.score_total = float(p.score_total or 0.0)

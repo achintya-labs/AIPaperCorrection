@@ -47,7 +47,7 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
   }, [examId]);
 
   // Poll while anything is in flight.
-  const active = subs?.some((s) => s.status === "queued" || s.status === "grading");
+  const active = subs?.some((s) => s.status === "queued" || s.status === "grading" || s.regrading > 0);
   useEffect(() => {
     if (!active) return;
     const t = setInterval(load, 5000);
@@ -340,7 +340,14 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
                         disabled={busy} onClick={() => editStudent(s)}><EditIcon /></button>}
                     </div>
                   </td>
-                  <td><StatusBadge status={s.status} /></td>
+                  <td>
+                    <StatusBadge status={s.status} />
+                    {s.regrading > 0 && (
+                      <div style={{ marginTop: ".25rem" }}><span className="badge warn" title="Claude is re-evaluating these questions; the grades change when it finishes">
+                        re-evaluating {s.regrading} question{s.regrading === 1 ? "" : "s"}…
+                      </span></div>
+                    )}
+                  </td>
                   <td><RubricBadge versions={s.rubric_versions} latest={latestRubric} /></td>
                   <td>{s.max_score != null ? `${fmt(s.score_total)} / ${fmt(s.max_score)}` : "–"}</td>
                   <td><ConfidenceBadge value={s.min_confidence} /></td>
