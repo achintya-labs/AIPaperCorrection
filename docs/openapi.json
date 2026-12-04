@@ -1426,6 +1426,11 @@
             "title": "Pages",
             "type": "array"
           },
+          "regrading": {
+            "default": 0,
+            "title": "Regrading",
+            "type": "integer"
+          },
           "rubric_versions": {
             "default": [],
             "items": {
@@ -1525,6 +1530,11 @@
               }
             ],
             "title": "Overall Confidence"
+          },
+          "regrading": {
+            "default": 0,
+            "title": "Regrading",
+            "type": "integer"
           },
           "rubric_versions": {
             "default": [],
