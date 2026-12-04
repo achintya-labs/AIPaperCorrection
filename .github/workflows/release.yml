@@ -73,8 +73,11 @@ jobs:
           # Layer cache between releases: dependency layers (pip, npm ci, the Caddy+Coraza build) are reused unless their inputs change.
           cache-from: type=gha,scope=release-${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=release-${{ matrix.image }}
-          # Only the claude image uses this: it forces a fresh install of the (unpinned) Claude Code CLI on every release.
-          build-args: CLI_REV=${{ github.run_id }}
+          # CLI_REV is used only by the claude image: it forces a fresh install of the (unpinned) Claude Code CLI on every release.
+          # APP_VERSION is used only by the web image: the release tag shown in the app's footer.
+          build-args: |
+            CLI_REV=${{ github.run_id }}
+            APP_VERSION=${{ github.ref_name }}
 
   bundle:
     name: Release bundle

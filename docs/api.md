@@ -73,6 +73,10 @@ gets **403** "Your account is not enrolled in Paper Grader". No cookie, or one T
 **503**. The answer is cached for a few seconds per cookie. The `users` table is only a cache kept in step with LDAP, so people are added, renamed,
 promoted and removed in LLDAP (not through this API).
 
+### `POST /auth/logout`
+Public (needs only the Tinyauth cookie, so it also works for someone who is signed in but not enrolled). **Ends the Tinyauth session** (the API calls Tinyauth's logout with the visitor's cookie) and passes on
+Tinyauth's `Set-Cookie`, which clears the cookie in the browser. **204**, also without a cookie (nothing to end). **503** if Tinyauth can't be reached.
+
 ### `GET /auth/me`
 Any. **200** → `UserOut`. **401** if not signed in, **403** if signed in but not enrolled.
 
@@ -137,6 +141,13 @@ criteria (with `+`/`-` points). **404** exam. **422** same rules as saving a rub
 Needs `tab.rubric` (admin and TA), scoped like `GET /exams`. **200** → the **latest** `RubricOut`. **404** if the exam has no rubric, and also, for a
 TA, if none of its papers are assigned to them (the rubric contains the model answers, and an unassigned exam looks
 exactly like a missing one).
+
+### `GET /exams/{exam_id}/rubrics`
+Needs `tab.rubric`, scoped like `GET /exams/{id}/rubric`. **200** → every rubric version of the exam, newest first: `[{"version": 2, "created_at": "…", "questions": 12, "total_points": 40, "papers": 3}, …]`.
+`papers` counts the papers with at least one question evaluated on that version. **404** exam not found / not yours.
+
+### `GET /exams/{exam_id}/rubrics/{version}`
+Needs `tab.rubric`, scoped the same. **200** → that version's `RubricOut`, old ones included (versions are immutable, so this is exactly what the papers were evaluated on). **404** no such version.
 
 ### `DELETE /exams/{exam_id}`
 Needs `exams.delete` (admin). **Permanently deletes an exam**: every rubric version and every paper in it, with their grades, page images,
@@ -393,6 +404,37 @@ Also starts grading an `uploaded` paper for the first time.
 **200** → `{"queued": 1}`. **404** submission. **409** no rubric, already `queued`/`grading`, or TA-reviewed grades
 exist and `force` is false. **422** unknown `rubric_version`.
 
+### `POST /grades/{grade_id}/regrade`
+Needs `papers.manage` (admin). **Re-evaluates one question** after the paper's first full evaluation, which is what tells the system which pages the question is on:
+only those pages (all of them if none were found) and only that question go to the grader. Body (send `{}` for defaults):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `rubric_version` | `null` | The rubric version to evaluate on (the question with the same number in it); `null` = the latest |
+| `force` | `false` | Allow discarding a TA's review of this question |
+
+The job runs on a worker. When it completes the grade moves to the chosen version (`rubric_version`, `max_points` and the question text follow), the AI
+result replaces the old one, `final_*` is cleared, `status` is `pending` again and `version` goes up (an open review gets the usual 409); a paper marked `reviewed`
+goes back to `ready_for_review`. While it waits or runs, the grade shows `regrade_status` (`queued`/`processing`) and `regrade_rubric_version`; if it fails the grade keeps its
+old values and shows `regrade_status: "failed"` with `regrade_error`; ask again to retry.
+
+**200** → `{"queued": 1, "rubric_version": 2}`. **404** grade. **409** the paper is not yet evaluated (or is queued or being graded), the question is already being re-evaluated, or it is TA-reviewed and `force`
+is false. **422** unknown `rubric_version`, or the question does not exist in that version.
+
+### `POST /submissions/bulk/regrade-questions`
+Needs `papers.manage` (admin). **Re-evaluates the chosen questions in every selected paper**, as `POST /grades/{grade_id}/regrade` does for one. Body:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `submission_ids` | required | The papers |
+| `question_numbers` | required, at least one | The question numbers to re-evaluate in each of them (`["1", "2a"]`) |
+| `rubric_version` | `null` | The rubric version to evaluate on; `null` = the latest |
+| `force` | `false` | Also re-evaluate questions a TA has reviewed (discards their review) |
+
+A question is **skipped** (counted, not an error) when its paper isn't evaluated yet or is queued or being graded, when the question is already being re-evaluated,
+when it does not exist in that rubric version, or, without `force`, when a TA reviewed it. **200** → `{"queued": 3, "skipped": 1, "papers": 2, "rubric_version": 2}`
+(`rubric_version` is `null` if the papers belong to exams with different latest versions). **404** if any id is unknown. **422** unknown `rubric_version`, or no question numbers.
+
 ### `POST /submissions/bulk/grade`
 Starts grading (or regrading) the chosen papers with the latest rubric. Body `{"submission_ids": [3, 4, 9], "force": false}`.
 Papers already `queued`/`grading` are skipped, as are papers with TA-reviewed grades unless `force` is true.
@@ -448,10 +490,13 @@ Any, scoped. Everything the review screen needs. **200** → `SubmissionDetail` 
    {"id": 42, "question_id": 11, "question_number": "1", "question_text": "Average speed?",
     "expected_answer": "5 m/s", "criteria": [{"description": "correct result", "points": 1}], "max_points": 2,
     "ai_score": 2, "ai_feedback": "Correct.", "ai_note": "", "ai_confidence": 0.95,
-    "final_score": null, "final_feedback": null, "status": "pending", "version": 1, "reviewed_by": null}]}
+    "final_score": null, "final_feedback": null, "status": "pending", "version": 1, "reviewed_by": null,
+    "rubric_version": 1, "regrade_status": null, "regrade_error": null, "regrade_rubric_version": null}],
+ "rubric_versions": [1]}
 ```
 
-`ai_*` fields never change after grading; `final_*` are the TA's values (`null` until reviewed).
+`rubric_version` is the rubric version that question was evaluated on (it can differ per question after single-question re-evaluations), `rubric_versions` the distinct ones for the paper (also in `GET /submissions`).
+`ai_*` fields never change after grading, except when that question is re-evaluated; `final_*` are the TA's values (`null` until reviewed).
 
 ### `GET /submissions/{submission_id}/pages/{index}/image`
 Any, scoped. `index` is 1-based. **200** → `image/png` (`Cache-Control: private, max-age=3600`). **404** page or

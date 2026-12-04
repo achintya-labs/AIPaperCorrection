@@ -492,7 +492,7 @@ Failure branches, all decided by the API on every request (LDAP answers are cach
 | LLDAP unreachable | 503 "temporarily unavailable" |
 | WAF rule matched | 403 from Caddy before anything else sees the request |
 
-Logging out goes to Tinyauth (`LOGOUT_URL`); the app keeps no session of its own.
+Logging out: the app's **Log out** button calls `POST /auth/logout`, which ends the Tinyauth session and clears its cookie, then returns to the app; the gateway redirects the now signed-out visitor to the login screen with the app as the return address. The app keeps no session of its own.
 
 ---
 

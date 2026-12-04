@@ -28,7 +28,7 @@ def run_once(
     session_factory=SessionLocal,
     wid: str | None = None,
 ) -> bool:
-    """Claim and process a single job (grading or PDF auto-split). Returns False if both queues were empty."""
+    """Claim and process a single job (grading, a single-question re-evaluation or PDF auto-split). Returns False if both queues were empty."""
     wid_val = wid or worker_id()
     with session_factory() as db:
         sub = queue.claim_next(db, wid_val)
@@ -36,6 +36,11 @@ def run_once(
             log.info("grading submission %s", sub.id)
             queue.process(db, sub, provider, storage, settings)
             log.info("submission %s -> %s", sub.id, sub.status.value)
+            return True
+        regrade = queue.claim_next_regrade(db, wid_val)
+        if regrade is not None:
+            log.info("re-evaluating question of grade %s (submission %s)", regrade.id, regrade.submission_id)
+            queue.process_regrade(db, regrade, provider, storage, settings)
             return True
         split_job = queue.claim_next_split(db, wid_val)
         if split_job is not None:

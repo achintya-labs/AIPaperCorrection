@@ -30,6 +30,9 @@ gateway/sites/*
 !gateway/sites/.gitkeep
 docker-compose.domains.yml
 
+# your own login-screen background images (point LOGIN_BACKGROUND in .env at one)
+/backgrounds/
+
 # users exported from an older install for the LDAP bootstrap (contains emails), and the reminder to run ./run.sh migrate
 ldap-bootstrap/
 .migrate-pending
@@ -43,3 +46,4 @@ ldap-bootstrap/
 
 # Extras
 EE2003*
+.run.log

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select
@@ -6,7 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.auth import current_user, require_permission
 from app import deletion, pdf
 from app.db import get_db
-from app.models import Exam, Question, Role, Rubric, SplitJob, Submission, User, submission_tas
+from app.models import Exam, Grade, Question, Role, Rubric, SplitJob, Submission, User, submission_tas
 from app.permissions import Permission
 from app.storage import Storage, get_storage
 
@@ -166,6 +168,58 @@ def get_latest_rubric(exam_id: int, user: User = Depends(current_user), db: Sess
     rubric = latest_rubric(db, exam_id)
     if not rubric:
         raise HTTPException(404, "No rubric for this exam")
+    return rubric
+
+
+class RubricVersionOut(BaseModel):
+    version: int
+    created_at: datetime
+    questions: int
+    total_points: float
+    papers: int  # papers with at least one question evaluated on this version
+
+
+def _visible_exam_or_404(db: Session, user: User, exam_id: int) -> None:
+    if not db.scalar(visible_exams(user).where(Exam.id == exam_id)):
+        raise HTTPException(404, "Exam not found")
+
+
+@router.get("/{exam_id}/rubrics", response_model=list[RubricVersionOut], dependencies=[Depends(require_permission(Permission.tab_rubric))])
+def list_rubric_versions(exam_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Every rubric version of the exam, newest first, with how many papers were evaluated on each."""
+    _visible_exam_or_404(db, user, exam_id)
+    rubrics = db.scalars(
+        select(Rubric).where(Rubric.exam_id == exam_id).options(selectinload(Rubric.questions)).order_by(Rubric.version.desc())
+    ).all()
+    papers = dict(
+        db.execute(
+            select(Question.rubric_id, func.count(func.distinct(Grade.submission_id)))
+            .join(Grade, Grade.question_id == Question.id)
+            .where(Question.rubric_id.in_([r.id for r in rubrics]))
+            .group_by(Question.rubric_id)
+        ).all()
+    )
+    return [
+        RubricVersionOut(
+            version=r.version,
+            created_at=r.created_at,
+            questions=len(r.questions),
+            total_points=sum(q.max_points for q in r.questions),
+            papers=papers.get(r.id, 0),
+        )
+        for r in rubrics
+    ]
+
+
+@router.get("/{exam_id}/rubrics/{version}", response_model=RubricOut, dependencies=[Depends(require_permission(Permission.tab_rubric))])
+def get_rubric_version(exam_id: int, version: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """One rubric version, old ones included (they are immutable, so this is exactly what papers were evaluated on)."""
+    _visible_exam_or_404(db, user, exam_id)
+    rubric = db.scalar(
+        select(Rubric).where(Rubric.exam_id == exam_id, Rubric.version == version).options(selectinload(Rubric.questions))
+    )
+    if not rubric:
+        raise HTTPException(404, "No such rubric version")
     return rubric
 
 

@@ -15,6 +15,7 @@ def test_every_route_has_expected_auth_dependency(client):
 
     public = {
         ("GET", "/health"),
+        ("POST", "/auth/logout"),  # works for anyone with a cookie, enrolled or not: it only ends their Tinyauth session
     }
     admin_only = {
         ("GET", "/auth/users"),
@@ -25,6 +26,10 @@ def test_every_route_has_expected_auth_dependency(client):
     permission_gated = {
         ("GET", "/auth/people"),
         ("GET", "/exams/{exam_id}/rubric"),
+        ("GET", "/exams/{exam_id}/rubrics"),
+        ("GET", "/exams/{exam_id}/rubrics/{version}"),
+        ("POST", "/grades/{grade_id}/regrade"),
+        ("POST", "/submissions/bulk/regrade-questions"),
         ("POST", "/exams"),
         ("PATCH", "/exams/{exam_id}"),
         ("POST", "/exams/{exam_id}/rubrics"),

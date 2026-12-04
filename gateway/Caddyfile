@@ -55,11 +55,33 @@
 	}
 }
 
+# Files the gateway serves on every login address instead of Tinyauth (which only serves its own bundled files):
+#  - the app's icon in place of Tinyauth's: the four icon URLs its page links, from /srv/branding (in the image; scripts/make-branding.py makes them)
+#  - background images: whatever is in ./backgrounds on the host (mounted at /srv/backgrounds), at /backgrounds/<file>, so LOGIN_BACKGROUND=/backgrounds/<file> works
+(login_assets) {
+	@branding path /favicon.svg /favicon.ico /favicon-96x96.png /apple-touch-icon.png
+	handle @branding {
+		root * /srv/branding
+		header Cache-Control "public, max-age=3600"
+		file_server
+	}
+
+	handle /backgrounds/* {
+		root * /srv
+		header Cache-Control "public, max-age=3600"
+		file_server
+	}
+}
+
 # Auth portal (login page, Google OAuth callback)
 auth.{$DOMAIN} {
 	import /etc/caddy/tls/*.caddy
 
-	reverse_proxy tinyauth:3000
+	import login_assets
+
+	handle {
+		reverse_proxy tinyauth:3000
+	}
 }
 
 # User management UI (LLDAP): WAF + Tinyauth gate in front of LLDAP's own login.

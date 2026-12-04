@@ -140,7 +140,10 @@ services:
 
   web:
     container_name: papergrader-web
-    build: ./web
+    build:
+      context: ./web
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}  # shown in the footer (./run.sh up sets it from git in a checkout; releases bake the tag in)
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/web:${PAPERGRADER_TAG:-local}
     environment:
       # Hostname(s) users browse to, comma-separated (also "*.example.com"). Read at RUNTIME: changing it
@@ -148,12 +151,8 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
       # The browser only talks to this service; it proxies /api/* to the API over the compose network.
       API_INTERNAL_URL: http://api:8000
-      # Where "Log out" goes (the gateway's login portal); empty hides the button.
-      LOGOUT_URL: ${LOGOUT_URL:-}
       # Where the Admin page links to for managing accounts (the LLDAP UI).
       LDAP_ADMIN_URL: ${LDAP_ADMIN_URL:-}
-      # Extra domains the app is served on: "Log out" goes to that domain's own login portal.
-      EXTRA_DOMAINS: ${EXTRA_DOMAINS:-}
     depends_on:
       api:
         condition: service_healthy
@@ -183,6 +182,7 @@ services:
     volumes:
       - ./gateway/tls:/etc/caddy/tls:ro,z
       - ./gateway/sites:/etc/caddy/sites:ro,z  # the sites for EXTRA_DOMAINS, written by run.sh
+      - ./backgrounds:/srv/backgrounds:ro,z  # login-screen background images, served at /backgrounds/<file> on the login addresses (LOGIN_BACKGROUND)
       - caddy_data:/data
       - caddy_config:/config
     networks: [default, edge]
@@ -204,6 +204,8 @@ services:
       TINYAUTH_AUTH_SECURECOOKIE: "true"
       # The login screen's wording (set LOGIN_TITLE / LOGIN_FORGOT_MESSAGE in .env to change it)
       TINYAUTH_UI_TITLE: ${LOGIN_TITLE:-Paper Grader}
+      # The login screen's background image: a path Tinyauth serves or a URL (set LOGIN_BACKGROUND in .env); this is Tinyauth's own default
+      TINYAUTH_UI_BACKGROUNDIMAGE: ${LOGIN_BACKGROUND:-/background.webp}
       TINYAUTH_UI_FORGOTPASSWORDMESSAGE: ${LOGIN_FORGOT_MESSAGE:-Ask the administrator to reset your password.}
       # Optional break-glass local users: user:bcrypt_hash[,user2:hash2] (escape $ as $$ in .env)
       TINYAUTH_AUTH_USERS: ${TINYAUTH_USERS:-}

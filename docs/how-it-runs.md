@@ -44,6 +44,11 @@ The first run writes `.env` (mode 600) with fresh `CLAUDE_RUNNER_TOKEN`, `DB_PAS
 password, and sets `DOMAIN`, `HTTPS_PORT` and `ALLOWED_HOSTS`. It never overwrites an existing `.env`; later runs only add what is missing and remove
 settings that nothing reads any more (`AUTH_MODE`, `JWT_*`, `COOKIE_SECURE`, ...). Settings are documented in `.env.example`.
 
+**What the output looks like.** `run.sh` prints a bold header per step (Configuration, Images, Certificates, User directory, Starting, Ready), one line per thing done with a tick and, when slow, the seconds,
+and a coloured list of the containers at the end. The noisy output of podman and podman-compose is not shown: it goes to `./.run.log` (cleared on each `up`), and the end of it is printed when a step fails.
+Colours and symbols appear only on a terminal (`NO_COLOR=1` turns the colours off, and a non-UTF-8 locale gets plain ASCII symbols). `compose` and `logs` print run.sh's own messages to stderr, so
+`./run.sh compose exec -T db pg_dump ... > backup.sql` contains only the dump.
+
 **Container and volume names.** Every container is named for its role: `papergrader-gateway` (Caddy), `papergrader-sso` (Tinyauth),
 `papergrader-directory` (LLDAP), `papergrader-database`, `papergrader-api`, `papergrader-worker`, `papergrader-web`, `papergrader-claude-runner`; the one-shot
 setup containers are `papergrader-directory-db-init`, `-bootstrap` and `-import`; each extra domain adds `papergrader-sso-<domain>`. Volumes keep
@@ -82,7 +87,7 @@ browser -> gateway (Caddy + Coraza WAF + OWASP CRS) -> tinyauth (login: LDAP use
   (`papergrader-sso-<domain>` containers, from the generated `docker-compose.domains.yml`; the Caddy sites go in `gateway/sites/domains.caddy`;
   both are rewritten on every run, are gitignored, and the generated services also reach the same LLDAP). Everything else is shared: the users, the
   app, the one published port. What to know:
-  - People **sign in separately on each domain**; "Log out" goes to the portal of the domain they are on.
+  - People **sign in separately on each domain**; "Log out" ends the session of the domain they are on.
   - Each extra domain `X` has **its own certificate** in `gateway/tls/X/` (`wildcard.crt`, `wildcard.key`, `tls.caddy`; names `X`, `auth.X`, `*.X`), made
     only if that folder has none: drop a real certificate into it and `run.sh` leaves it alone, and a domain removed from the list keeps its folder
     (delete it yourself if you like). `ALLOWED_HOSTS` gains `X`, and every browsing machine needs
@@ -93,7 +98,7 @@ browser -> gateway (Caddy + Coraza WAF + OWASP CRS) -> tinyauth (login: LDAP use
   - **Different public ports.** `HTTPS_PORT` is where the gateway container is published; if an nginx (or similar) in front of it serves
     people on another port, set `PUBLIC_PORT` for the base domain (blank = `HTTPS_PORT`) and, where it differs, `name:port` on an extra domain
     (`EXTRA_DOMAINS=grader.other.org:443,papers.example.com:8443`; no port = `PUBLIC_PORT`). Port 443 is left out of URLs. `run.sh` then derives
-    the login-portal address Tinyauth redirects to (`AUTH_URL`), `LOGOUT_URL` and `LDAP_ADMIN_URL` from them (while `PUBLIC_PORT` is set it
+    the login-portal address Tinyauth redirects to (`AUTH_URL`) and `LDAP_ADMIN_URL` from them (while `PUBLIC_PORT` is set it
     rewrites those three on every run) and uses each domain's port for its own portal. The proxy must forward the `Host` header with its port
     (the cross-site check compares it with `Origin`), pass the TLS server name when it connects over HTTPS to the gateway, and not verify the
     self-signed certificate (or use a real one).
@@ -128,7 +133,7 @@ browser -> gateway (Caddy + Coraza WAF + OWASP CRS) -> tinyauth (login: LDAP use
   an exam or student name that looks like an attack, `<script>` in a URL, or a SQL-injection query string is still a 403. If the WAF blocks something
   else legitimate (403 from Caddy), find the rule id (`./run.sh logs gateway | grep "Coraza: Warning"`) and add a narrowly
   scoped exclusion there, as is already done for LLDAP's GraphQL endpoint.
-- **Logging out** goes to Tinyauth (`LOGOUT_URL`).
+- **Logging out** is one click: the **Log out** button calls `POST /auth/logout`, which ends the Tinyauth session (`POST /api/user/logout` with the visitor's cookie, on the Tinyauth of the domain they used) and passes on the cookie-clearing header, then the browser goes back to the app. The gateway sees a signed-out visitor and sends them to the login screen with the app as the place to return to, so signing in again lands in the app (there is no Tinyauth "Logout" confirmation page in between).
 
 ### Podman
 
@@ -198,8 +203,10 @@ Rows marked *not wired* have a default in `api/app/config.py` but are not passed
 | `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED`, `LLDAP_DB_PASSWORD` | generated | lldap | LLDAP's session secret, key seed and its Postgres role password. Changing the first logs everyone out of LLDAP; **don't change the seed** |
 | `TINYAUTH_USERS`, `OAUTH_WHITELIST`, `TINYAUTH_VERSION` | empty, empty, `v5.2.0` | tinyauth | Optional break-glass local users (`user:bcrypt_hash`, `$` doubled), emails/`@domain`s allowed to sign in with Google, image tag. Google also needs `GOOGLE_CLIENT_ID/SECRET` |
 | `LLDAP_ADMIN_USERS` | `admin` | caddy | Regex of the user ids that may open the LLDAP UI at all (e.g. `admin\|alice`): list every account in LLDAP's `lldap_admin` group. Everyone else gets a 403 page at `lldap.<DOMAIN>` (see [People](#managing-users)) |
+| *(favicon)* | the app's icon | gateway | The login screens show the app's icon, not Tinyauth's: Tinyauth has no setting for it, so the gateway serves the four icon URLs its page links (`/favicon.svg`, `/favicon.ico`, `/favicon-96x96.png`, `/apple-touch-icon.png`) from `gateway/branding/`, which is baked into the gateway image. Regenerate it from `web/public/favicon.svg` with `.venv/bin/python scripts/make-branding.py` |
 | `LOGIN_TITLE`, `LOGIN_FORGOT_MESSAGE` | `Paper Grader`, `Ask the administrator to reset your password.` | tinyauth | The login screen's title and the text of its "forgot password" page |
-| `LOGOUT_URL`, `LDAP_ADMIN_URL` | set by `run.sh` | web | Where "Log out" goes (Tinyauth) and the Admin page's "Manage in LLDAP" link; empty `LOGOUT_URL` hides the button |
+| `LOGIN_BACKGROUND` | `/background.webp` | tinyauth, gateway | The login screen's background image: an `https://` URL, or `/backgrounds/<file>` for an image you put in `./backgrounds/` (the gateway mounts that folder and serves it at `/backgrounds/…` on every login address; `./backgrounds/<file>` is accepted and made absolute). It is a web address the browser fetches, not a path inside a container. Changing the file needs nothing; changing the setting needs `./run.sh up` |
+| `LDAP_ADMIN_URL` | set by `run.sh` | web | The Admin page's "Manage in LLDAP" link |
 
 ### ALLOWED_HOSTS
 
@@ -325,6 +332,13 @@ Deactivating isn't a thing in the app any more: removing someone from both group
 is set by an admin in LLDAP.
 
 ### Exams, rubrics, grading and exports
+
+- **Rubric versions.** Saving the rubric never edits it: it makes a new version, and a paper keeps the version it was graded on. The Papers table's *Rubric* column and the badge on each
+  question of the review page show which version(s) were used (an older one is flagged against the latest). The Rubric tab's version buttons (and *Earlier versions* in the editor, with *Load into
+  editor* to start a new version from an old one) show any version read-only.
+- **Re-evaluate one question** (admins, review page): after the first full evaluation the pages each question is on are known, so a question can be graded again on its own, on any rubric version
+  (the latest by default), sending only its pages. The grade then moves to that version, goes back to *pending* review and the paper can mix versions; a TA's earlier review of it is discarded
+  (the button warns first). **In bulk:** tick papers on the Papers tab, press *Re-evaluate questions…*, choose the rubric version and tick which of its questions to redo (all selected papers get the same ones); reviewed questions are skipped unless you tick the box that includes them. A failed attempt leaves the grade unchanged and can be retried. A full regrade of the paper still replaces everything with a single version.
 
 - **Rename an exam** on its **Advanced** tab. The name is only a label (everything refers to the exam by id), so papers,
   rubric and grades are unaffected and exports pick up the new name immediately.

@@ -33,7 +33,11 @@ const NOTICE: Record<number, [string, string]> = {
 /** A plain page for sign-in problems (the login screen belongs to the gateway, so there is no login page here). */
 function notice(status: number): Response {
   const [title, text] = NOTICE[status] ?? NOTICE[503];
-  const logout = process.env.LOGOUT_URL ? `<p><a href="${process.env.LOGOUT_URL.replace(/"/g, "")}">Sign out</a></p>` : "";
+  // Signed in but not allowed in: offer a real sign-out (so someone else can sign in), which ends the session and returns to the login screen.
+  const logout = status === 403
+    ? `<p><button id="out" style="font:inherit;padding:.4rem .8rem">Sign out</button></p>` +
+      `<script>document.getElementById("out").onclick=async()=>{try{await fetch("/api/auth/logout",{method:"POST",headers:{"content-type":"application/json"}})}finally{location.href="/"}}</script>`
+    : "";
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>` +
     `<body style="background:#0a0a0a;color:#ededed;font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0">` +
     `<main style="max-width:28rem;padding:1.5rem"><h1 style="font-size:1.4rem">${title}</h1><p style="color:#8f8f8f">${text}</p>${logout}</main>`;

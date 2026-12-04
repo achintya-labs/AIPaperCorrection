@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, errMsg } from "../lib/api";
-import type { Submission, User } from "../lib/types";
+import type { Question, Rubric, RubricVersion, Submission, User } from "../lib/types";
 import { deletePaperFlow } from "../lib/actions";
 import { confirmBox, formBox } from "../lib/dialog";
-import { Alert, ConfidenceBadge, DownloadIcon, EditIcon, Person, PlayIcon, RegradeIcon, ReviewIcon, StatusBadge, TrashIcon, fmt } from "./ui";
+import { Alert, ConfidenceBadge, DownloadIcon, EditIcon, Person, PlayIcon, RegradeIcon, ReviewIcon, RubricBadge, StatusBadge, TrashIcon, fmt } from "./ui";
 import { matchesQuery } from "../lib/search";
+import { useDismiss } from "../lib/uiHelpers";
 import SearchBox, { NoMatches } from "./SearchBox";
 import TaMultiSelect from "./TaMultiSelect";
 import SelectMenu from "./SelectMenu";
@@ -22,6 +23,10 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
   const [bulkTas, setBulkTas] = useState<number[]>([]);
   const [bulkMode, setBulkMode] = useState<"replace" | "add" | "remove" | "round_robin">("add");
   const [busy, setBusy] = useState(false);
+  const [rubricVersions, setRubricVersions] = useState<RubricVersion[]>([]);
+  const latestRubric = rubricVersions[0]?.version ?? null;
+  // The bulk "re-evaluate questions" panel: which rubric version, which of its questions, and whether to override TA reviews.
+  const [rq, setRq] = useState<{ version: number; rubric: Rubric | null; numbers: Set<string>; force: boolean } | null>(null);
 
   const load = useCallback(
     () => api<Submission[]>(`/submissions?exam_id=${examId}&scope=exam`).then(setSubs).catch((e) => setError(errMsg(e))),
@@ -32,6 +37,9 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
     api<Submission[]>(`/submissions?exam_id=${examId}&scope=exam`)
       .then((s) => { if (alive) setSubs(s); })
       .catch((e) => { if (alive) setError(errMsg(e)); });
+    api<RubricVersion[]>(`/exams/${examId}/rubrics`)
+      .then((v) => { if (alive) setRubricVersions(v); })
+      .catch(() => {});  // only used to flag papers evaluated on an older version
     api<User[]>("/auth/people")
       .then((u) => { if (alive) setTas(u.filter((x) => x.role === "ta")); })
       .catch((e) => { if (alive) setError(errMsg(e)); });
@@ -134,6 +142,37 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
   }
 
+  /** Open the panel on a rubric version (its questions are what can be chosen). */
+  function openRq(version: number, keep?: Set<string>, force = false) {
+    setRq({ version, rubric: null, numbers: keep ?? new Set(), force });
+    api<Rubric>(`/exams/${examId}/rubrics/${version}`)
+      .then((r) => setRq((cur) => cur && cur.version === version ? { ...cur, rubric: r, numbers: new Set([...cur.numbers].filter((n) => r.questions.some((q) => q.number === n))) } : cur))
+      .catch((e) => { setRq(null); setError(errMsg(e)); });
+  }
+
+  async function regradeQuestionsSelected() {
+    if (!rq || rq.numbers.size === 0) return;
+    setError(""); setInfo("");
+    const ids = (subs ?? []).filter((x) => picked.has(x.id)).map((x) => x.id);
+    const numbers = (rq.rubric?.questions ?? []).map((q) => q.number).filter((n) => rq.numbers.has(n));
+    if (!(await confirmBox({
+      title: `Re-evaluate question${numbers.length === 1 ? "" : "s"} ${numbers.join(", ")} in ${ids.length} paper${ids.length === 1 ? "" : "s"}?`,
+      message: `Each is graded again on rubric version ${rq.version}, using only the pages it is on. The questions then need review again.` +
+        (rq.force ? "\n\nTA-reviewed questions are included: their reviews will be DISCARDED." : ""),
+      confirmLabel: "Re-evaluate", danger: rq.force,
+    }))) return;
+    setBusy(true);
+    try {
+      const r = await api<{ queued: number; skipped: number; papers: number }>(`/submissions/bulk/regrade-questions`, {
+        method: "POST", json: { submission_ids: ids, question_numbers: numbers, rubric_version: rq.version, force: rq.force },
+      });
+      setInfo(`${r.queued} question${r.queued === 1 ? "" : "s"} in ${r.papers} paper${r.papers === 1 ? "" : "s"} queued for re-evaluation` +
+        (r.skipped ? `, ${r.skipped} skipped (paper not evaluated yet, already being re-evaluated, not in that rubric version${rq.force ? "" : ", or reviewed by a TA"}).` : "."));
+      setRq(null);
+      await load();
+    } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
+  }
+
   async function deleteSelected() {
     setError(""); setInfo("");
     const ids = (subs ?? []).filter((x) => picked.has(x.id)).map((x) => x.id);
@@ -193,7 +232,7 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
   }
 
   const visible = (subs ?? []).filter((s) =>
-    matchesQuery([s.student.external_id, s.student.name, s.status.replace(/_/g, " "), ...s.ta_ids.map(taText)], q),
+    matchesQuery([s.student.external_id, s.student.name, s.status.replace(/_/g, " "), ...s.rubric_versions.map((v) => `v${v}`), ...s.ta_ids.map(taText)], q),
   );
 
   const allVisiblePicked = visible.length > 0 && visible.every((s) => picked.has(s.id));
@@ -226,9 +265,45 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
             <div className="row" style={{ gap: ".5rem" }}>
               <a className="btn" href={`/api/exams/${examId}/export.zip?ids=${(subs ?? []).filter((x) => picked.has(x.id)).map((x) => x.id).join(",")}`}>Export PDFs (ZIP)</a>
               <button type="button" className="primary" disabled={busy} onClick={gradeSelected}>Grade selected</button>
+              <button type="button" disabled={busy || rubricVersions.length === 0} aria-expanded={rq !== null}
+                title="Grade only some questions again, in all selected papers"
+                onClick={() => rq ? setRq(null) : openRq(latestRubric ?? rubricVersions[0].version)}>Re-evaluate questions…</button>
               <button type="button" className="danger" disabled={busy} onClick={deleteSelected}>Delete selected</button>
             </div>
           </div>
+          {rq && (
+            <div className="stack" style={{ borderTop: "1px solid var(--border)", paddingTop: ".6rem" }}>
+              <div className="row">
+                <strong>Re-evaluate questions in {pickedCount} paper{pickedCount === 1 ? "" : "s"}, on rubric version</strong>
+                <SelectMenu value={String(rq.version)} ariaLabel="Rubric version" minWidth={150}
+                  onChange={(v) => openRq(Number(v), rq.numbers, rq.force)}
+                  options={rubricVersions.map((v) => ({ value: String(v.version), label: `version ${v.version}${v.version === latestRubric ? " (latest)" : ""}` }))} />
+              </div>
+              {!rq.rubric ? <span className="muted small">Loading questions…</span> : (
+                <>
+                  <div className="row" style={{ gap: ".75rem" }}>
+                    <div style={{ minWidth: 220 }}>
+                      <QuestionMultiSelect
+                        questions={rq.rubric.questions}
+                        selected={rq.numbers}
+                        onChange={(numbers) => setRq((cur) => cur && { ...cur, numbers })}
+                      />
+                    </div>
+                    <label className="row" style={{ gap: ".4rem", margin: 0, color: "var(--text)" }}>
+                      <input type="checkbox" checked={rq.force} onChange={(e) => setRq((cur) => cur && { ...cur, force: e.target.checked })} />
+                      <span className="small">Include TA-reviewed questions (discards their review)</span>
+                    </label>
+                  </div>
+                </>
+              )}
+              <div className="row">
+                <button type="button" className="primary" disabled={busy || !rq.rubric || rq.numbers.size === 0} onClick={regradeQuestionsSelected}>
+                  Re-evaluate {rq.numbers.size || ""} question{rq.numbers.size === 1 ? "" : "s"}
+                </button>
+                <button type="button" className="link" onClick={() => setRq(null)}>Cancel</button>
+              </div>
+            </div>
+          )}
           <div className="bulk-assign">
             <div className="bulk-mode">
               <SelectMenu value={bulkMode} onChange={setBulkMode} ariaLabel="How to apply TAs" minWidth={130}
@@ -250,7 +325,7 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
               {canManage && <th style={{ width: 28 }}>
                 <input type="checkbox" aria-label="Select all shown papers" checked={allVisiblePicked}
                   onChange={(e) => setPicked((p) => { const n = new Set(p); visible.forEach((v) => e.target.checked ? n.add(v.id) : n.delete(v.id)); return n; })} />
-              </th>}<th>Student</th><th>Status</th><th>Marks</th><th>Min confidence</th><th>Overall</th><th>TAs</th>{canManage && <th></th>}</tr></thead>
+              </th>}<th>Student</th><th>Status</th><th title="Rubric version(s) the paper was evaluated on">Rubric</th><th>Marks</th><th>Min confidence</th><th>Overall</th><th>TAs</th>{canManage && <th></th>}</tr></thead>
             <tbody>
               {visible.map((s) => (
                 <tr key={s.id}>
@@ -266,6 +341,7 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
                     </div>
                   </td>
                   <td><StatusBadge status={s.status} /></td>
+                  <td><RubricBadge versions={s.rubric_versions} latest={latestRubric} /></td>
                   <td>{s.max_score != null ? `${fmt(s.score_total)} / ${fmt(s.max_score)}` : "–"}</td>
                   <td><ConfidenceBadge value={s.min_confidence} /></td>
                   <td><ConfidenceBadge value={s.overall_confidence} /></td>
@@ -347,6 +423,77 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
           </table>
         )}
       </div>
+    </div>
+  );
+}
+
+function QuestionMultiSelect({
+  questions,
+  selected,
+  onChange,
+}: {
+  questions: Question[];
+  selected: Set<string>;
+  onChange: (next: Set<string>) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, boxRef, close, triggerRef);
+
+  const picked = questions.filter((q) => selected.has(q.number));
+  const label =
+    picked.length === 0 ? <span className="muted">Select questions…</span>
+      : picked.length === 1 ? `Q${picked[0].number} (${fmt(picked[0].max_points)} pts)`
+      : `${picked.length} questions selected`;
+
+  return (
+    <div ref={boxRef} style={{ position: "relative" }}>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="multiselect-trigger"
+      >
+        <span className="multiselect-label">{label}</span>
+        <span className="small muted">{open ? "▲" : "▼"}</span>
+      </button>
+      {open && (
+        <div className="card menu" style={{ minWidth: 240 }}>
+          <div className="row between" style={{ padding: "0 .3rem .25rem" }}>
+            <button type="button" className="link small" onClick={() => onChange(new Set(questions.map((q) => q.number)))}>
+              Select all
+            </button>
+            {selected.size > 0 && (
+              <button type="button" className="link small" onClick={() => onChange(new Set())}>
+                Clear
+              </button>
+            )}
+          </div>
+          <div style={{ display: "grid", gap: ".2rem" }}>
+            {questions.map((q) => {
+              const checked = selected.has(q.number);
+              return (
+                <label key={q.number} className={`check multiselect-option${checked ? " selected" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) => {
+                      const next = new Set(selected);
+                      if (e.target.checked) next.add(q.number);
+                      else next.delete(q.number);
+                      onChange(next);
+                    }}
+                  />
+                  <span>Q{q.number} <span className="muted small">({fmt(q.max_points)} pts)</span></span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

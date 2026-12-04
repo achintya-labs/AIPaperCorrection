@@ -76,3 +76,31 @@ def test_instance_is_chosen_by_forwarded_host(monkeypatch):
     identity.get_identity(req({"cookie": "c=1", "x-forwarded-host": "b.example.org:5904"}))
     identity.get_identity(req({"cookie": "c=1", "x-forwarded-host": "a.example.org:5904"}))
     assert [c[0] for c in calls] == ["http://tinyauth-b:3000/api/context/user", "http://tinyauth:3000/api/context/user"]
+
+
+def test_logout_ends_the_tinyauth_session_and_passes_its_cookie_clearing_on(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    seen = []
+
+    def post(url, headers, timeout):
+        seen.append((url, headers["Cookie"]))
+        return httpx.Response(
+            200, json={"status": 200}, headers=[("set-cookie", "tinyauth-session-1=; Path=/; Domain=x.io; Max-Age=0")], request=httpx.Request("POST", url)
+        )
+
+    monkeypatch.setattr(identity.httpx, "post", post)
+    identity._cache["k"] = (1e18, None)
+    c = TestClient(app)
+    r = c.post("/auth/logout", headers={"cookie": "tinyauth-session-1=abc"})
+    assert r.status_code == 204 and "Max-Age=0" in r.headers["set-cookie"] and "Domain=x.io" in r.headers["set-cookie"]
+    assert seen == [("http://tinyauth:3000/api/user/logout", "tinyauth-session-1=abc")]
+    assert c.post("/auth/logout").status_code == 204 and len(seen) == 1  # no cookie: nothing to end
+
+    def boom(url, headers, timeout):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(identity.httpx, "post", boom)
+    assert c.post("/auth/logout", headers={"cookie": "a=b"}).status_code == 503

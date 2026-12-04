@@ -379,6 +379,83 @@
         "title": "BulkGradeResult",
         "type": "object"
       },
+      "BulkQuestionRegradeIn": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "question_numbers": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Question Numbers",
+            "type": "array"
+          },
+          "rubric_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Version"
+          },
+          "submission_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "Submission Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "submission_ids",
+          "question_numbers"
+        ],
+        "title": "BulkQuestionRegradeIn",
+        "type": "object"
+      },
+      "BulkQuestionRegradeOut": {
+        "properties": {
+          "papers": {
+            "title": "Papers",
+            "type": "integer"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "rubric_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Version"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued",
+          "skipped",
+          "papers",
+          "rubric_version"
+        ],
+        "title": "BulkQuestionRegradeOut",
+        "type": "object"
+      },
       "Criterion": {
         "properties": {
           "description": {
@@ -533,6 +610,39 @@
             "title": "Question Text",
             "type": "string"
           },
+          "regrade_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regrade Error"
+          },
+          "regrade_rubric_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regrade Rubric Version"
+          },
+          "regrade_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regrade Status"
+          },
           "reviewed_by": {
             "anyOf": [
               {
@@ -543,6 +653,10 @@
               }
             ],
             "title": "Reviewed By"
+          },
+          "rubric_version": {
+            "title": "Rubric Version",
+            "type": "integer"
           },
           "status": {
             "$ref": "#/components/schemas/GradeStatus"
@@ -568,7 +682,8 @@
           "final_feedback",
           "status",
           "version",
-          "reviewed_by"
+          "reviewed_by",
+          "rubric_version"
         ],
         "title": "GradeOut",
         "type": "object"
@@ -924,6 +1039,46 @@
         "title": "QuestionOut",
         "type": "object"
       },
+      "QuestionRegradeIn": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "rubric_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Version"
+          }
+        },
+        "title": "QuestionRegradeIn",
+        "type": "object"
+      },
+      "QuestionRegradeOut": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "rubric_version": {
+            "title": "Rubric Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued",
+          "rubric_version"
+        ],
+        "title": "QuestionRegradeOut",
+        "type": "object"
+      },
       "QueueResult": {
         "properties": {
           "queued": {
@@ -1041,6 +1196,40 @@
           "questions"
         ],
         "title": "RubricPdfIn",
+        "type": "object"
+      },
+      "RubricVersionOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "papers": {
+            "title": "Papers",
+            "type": "integer"
+          },
+          "questions": {
+            "title": "Questions",
+            "type": "integer"
+          },
+          "total_points": {
+            "title": "Total Points",
+            "type": "number"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "created_at",
+          "questions",
+          "total_points",
+          "papers"
+        ],
+        "title": "RubricVersionOut",
         "type": "object"
       },
       "Series": {
@@ -1237,6 +1426,14 @@
             "title": "Pages",
             "type": "array"
           },
+          "rubric_versions": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Rubric Versions",
+            "type": "array"
+          },
           "score_total": {
             "anyOf": [
               {
@@ -1328,6 +1525,14 @@
               }
             ],
             "title": "Overall Confidence"
+          },
+          "rubric_versions": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Rubric Versions",
+            "type": "array"
           },
           "score_total": {
             "anyOf": [
@@ -1602,6 +1807,21 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/auth/logout": {
+      "post": {
+        "description": "Sign out for real: ends the Tinyauth session and clears its cookie in the browser (the cookie is Tinyauth's, which this passes on).\nNot behind current_user: it must also work for someone who is signed in but not enrolled.",
+        "operationId": "logout_auth_logout_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/auth/me": {
       "get": {
         "operationId": "me_auth_me_get",
@@ -2670,6 +2890,51 @@
       }
     },
     "/exams/{exam_id}/rubrics": {
+      "get": {
+        "description": "Every rubric version of the exam, newest first, with how many papers were evaluated on each.",
+        "operationId": "list_rubric_versions_exams__exam_id__rubrics_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "title": "Exam Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RubricVersionOut"
+                  },
+                  "title": "Response List Rubric Versions Exams  Exam Id  Rubrics Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Rubric Versions",
+        "tags": [
+          "exams"
+        ]
+      },
       "post": {
         "description": "Rubrics are immutable; editing creates a new version so past grading runs stay traceable.",
         "operationId": "create_rubric_version_exams__exam_id__rubrics_post",
@@ -2717,6 +2982,58 @@
           }
         },
         "summary": "Create Rubric Version",
+        "tags": [
+          "exams"
+        ]
+      }
+    },
+    "/exams/{exam_id}/rubrics/{version}": {
+      "get": {
+        "description": "One rubric version, old ones included (they are immutable, so this is exactly what papers were evaluated on).",
+        "operationId": "get_rubric_version_exams__exam_id__rubrics__version__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "title": "Exam Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RubricOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Rubric Version",
         "tags": [
           "exams"
         ]
@@ -2813,6 +3130,59 @@
         "summary": "Update Grade",
         "tags": [
           "review"
+        ]
+      }
+    },
+    "/grades/{grade_id}/regrade": {
+      "post": {
+        "description": "Evaluate ONE question again, after the paper's first full evaluation (that is what tells us which pages it is on).\nOnly those pages are sent. The grade then belongs to the chosen rubric version, so a paper can mix versions.\nThe AI result replaces the old one and the grade goes back to \"pending\" (needs review).",
+        "operationId": "regrade_question_grades__grade_id__regrade_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grade_id",
+            "required": true,
+            "schema": {
+              "title": "Grade Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionRegradeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionRegradeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Regrade Question",
+        "tags": [
+          "grading"
         ]
       }
     },
@@ -3162,6 +3532,48 @@
           }
         },
         "summary": "Grade Selected",
+        "tags": [
+          "grading"
+        ]
+      }
+    },
+    "/submissions/bulk/regrade-questions": {
+      "post": {
+        "description": "Re-evaluate the chosen questions (by number) in every selected paper, each on the rubric version given (default: latest).\nQuestions are skipped when the paper isn't evaluated yet or is queued or being graded, when the question is already being\nre-evaluated or is absent from that rubric version, and, unless force=true, when a TA has reviewed it.",
+        "operationId": "regrade_questions_selected_submissions_bulk_regrade_questions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkQuestionRegradeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkQuestionRegradeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Regrade Questions Selected",
         "tags": [
           "grading"
         ]

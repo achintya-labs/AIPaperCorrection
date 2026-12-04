@@ -26,6 +26,10 @@
 * { box-sizing: border-box; }
 body {
   margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   color: var(--text);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -51,10 +55,33 @@ h3 { font-size: 1rem; margin: 0 0 .5rem; }
 .topbar nav a:hover, .topbar nav a[aria-current="page"] { color: var(--text); }
 .topbar .topbar-end { justify-self: end; display: flex; align-items: center; gap: .75rem; }
 @media (max-width: 720px) {
-  .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; }
+  .topbar {
+    display: grid; grid-template-columns: 1fr auto; gap: .6rem .75rem; padding: .6rem .9rem;
+  }
+  .topbar .brand { grid-column: 1; grid-row: 1; }
+  .topbar .topbar-end { grid-column: 2; grid-row: 1; gap: .5rem; }
+  .topbar .me .person-email { display: none; }
+  .topbar .me .person { max-width: 8.5rem; }
+  .topbar nav {
+    grid-column: 1 / -1; grid-row: 2; justify-self: stretch;
+    display: flex; gap: .25rem; border-top: 1px solid var(--border); padding-top: .5rem;
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .topbar nav a { padding: .35rem .65rem; border-radius: 6px; white-space: nowrap; font-size: .9rem; }
+  .topbar nav a[aria-current="page"] { background: var(--info-bg); }
 }
 .container { max-width: 1200px; margin: 0 auto; padding: 1.25rem; }
 .container.wide { max-width: none; }
+main.container { flex: 1 0 auto; width: 100%; }
+
+.site-footer {
+  display: flex; align-items: center; justify-content: center; gap: .65rem; flex-wrap: wrap;
+  padding: .9rem 1.25rem; border-top: 1px solid var(--border);
+  color: var(--muted); font-size: .82rem;
+}
+.site-footer a { display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); text-decoration: none; }
+.site-footer a:hover { color: var(--text); }
+.site-footer svg { width: .95rem; height: .95rem; display: block; }
 
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }
 .stack > * + * { margin-top: 1rem; }
@@ -405,9 +432,38 @@ label.check.multiselect-option:hover, label.check.multiselect-option.selected { 
 .btn-icon-text { display: inline-flex; align-items: center; gap: .45rem; }
 .btn-icon-text svg { width: .95rem; height: .95rem; display: block; }
 
-.overview-plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1rem; }
-@media (max-width: 520px) { .overview-plots { grid-template-columns: 1fr; } .stat-pair { grid-template-columns: 1fr; } }
+.overview-plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 1rem; }
+@media (max-width: 520px) { .stat-pair { grid-template-columns: 1fr; } }
 .plot-card { display: grid; gap: .65rem; min-width: 0; }
 .plot-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 1.5rem; }
 .plot-svg { width: 100%; height: auto; display: block; }
 .plot-empty { display: grid; place-items: center; min-height: 160px; border: 1px dashed var(--border); border-radius: 6px; }
+
+@media (max-width: 720px) {
+  .container { padding: .9rem; }
+  .card { padding: .85rem; }
+  h1 { font-size: 1.3rem; }
+
+  .tabs { overflow-x: auto; scrollbar-width: none; gap: .15rem; }
+  .tabs button { flex: 1 0 auto; white-space: nowrap; padding: .5rem .75rem; text-align: center; }
+
+  main .row > button:not(.link):not(.icon-btn):not(.icon-action),
+  main .row > a.btn:not(.icon-action),
+  main .row > label.btn,
+  main .actionbar > button:not(.link),
+  main form > button.primary,
+  main .card > button:not(.link):not(.icon-btn):not(.icon-action),
+  main .bulk-assign > button {
+    width: 100%;
+    text-align: center;
+    justify-content: center;
+  }
+  main table button, main table .btn { width: auto; }
+
+  .overview-toolbar { align-items: stretch; }
+  .overview-toolbar > .row { width: 100%; }
+  .bin-control, .bin-control input { width: 100%; }
+  .seg { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+  .seg button { width: 100%; }
+  .searchfield { max-width: none; flex: 1 1 100%; }
+}

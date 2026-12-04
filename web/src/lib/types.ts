@@ -16,6 +16,7 @@ export interface Question {
   criteria: Criterion[];
 }
 export interface Rubric { id: number; exam_id: number; version: number; questions: Question[] }
+export interface RubricVersion { version: number; created_at: string; questions: number; total_points: number; papers: number }
 export interface OverviewSeries { count: number; mean: number | null; std_dev: number | null }
 export interface OverviewBin { start: number; end: number; graded: number; reviewed: number }
 export interface ExamOverview {
@@ -43,6 +44,8 @@ export interface Submission {
   min_confidence: number | null;
   score_total: number | null;
   max_score: number | null;
+  /** Rubric versions the paper's grades were evaluated on (several after single-question re-evaluations). */
+  rubric_versions: number[];
 }
 export interface Page {
   index: number;
@@ -67,6 +70,12 @@ export interface Grade {
   status: GradeStatus;
   version: number;
   reviewed_by: number | null;
+  /** The rubric version this question was evaluated on. */
+  rubric_version: number;
+  /** A queued / processing / failed single-question re-evaluation, and the version it uses. */
+  regrade_status: "queued" | "processing" | "failed" | null;
+  regrade_error: string | null;
+  regrade_rubric_version: number | null;
 }
 export interface SubmissionDetail extends Submission { error: string | null; pages: Page[]; grades: Grade[] }
 

@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, computed_field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.auth import identity
 from app.auth import current_user, require_admin, require_permission, sso
 from app.auth.directory import Directory, get_directory
 from app.db import get_db
@@ -60,6 +61,16 @@ def _admin_out(db: Session, users: list[User]) -> list[UserAdminOut]:
         )
         for u in users
     ]
+
+
+@router.post("/logout", status_code=204)
+def logout(request: Request):
+    """Sign out for real: ends the Tinyauth session and clears its cookie in the browser (the cookie is Tinyauth's, which this passes on).
+    Not behind current_user: it must also work for someone who is signed in but not enrolled."""
+    response = Response(status_code=204)
+    for c in identity.logout(request):
+        response.raw_headers.append((b"set-cookie", c.encode("latin-1")))
+    return response
 
 
 @router.get("/me", response_model=UserOut)

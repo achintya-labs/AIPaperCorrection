@@ -7,7 +7,7 @@ from app.auth import require_admin, require_permission
 from app.db import get_db
 from app.grader import GraderError, get_provider
 from app.permissions import Permission
-from app.models import Exam, Grade, GradeStatus, Rubric, Submission, SubmissionStatus
+from app.models import Exam, Grade, GradeStatus, Question, Rubric, Submission, SubmissionStatus
 
 router = APIRouter(tags=["grading"])
 
@@ -114,6 +114,105 @@ def regrade(submission_id: int, body: RegradeIn, db: Session = Depends(get_db)):
     sub.error = None
     db.commit()
     return QueueResult(queued=1)
+
+
+class QuestionRegradeIn(BaseModel):
+    rubric_version: int | None = None  # None = the latest rubric version (the question with the same number in it)
+    force: bool = False  # allow discarding a TA's review of this question
+
+
+class QuestionRegradeOut(BaseModel):
+    queued: int
+    rubric_version: int
+
+
+@router.post("/grades/{grade_id}/regrade", response_model=QuestionRegradeOut, dependencies=[papers_tab])
+def regrade_question(grade_id: int, body: QuestionRegradeIn, db: Session = Depends(get_db)):
+    """Evaluate ONE question again, after the paper's first full evaluation (that is what tells us which pages it is on).
+    Only those pages are sent. The grade then belongs to the chosen rubric version, so a paper can mix versions.
+    The AI result replaces the old one and the grade goes back to "pending" (needs review)."""
+    grade = db.get(Grade, grade_id)
+    if not grade:
+        raise HTTPException(404, "Grade not found")
+    sub = db.get(Submission, grade.submission_id)
+    if sub.status not in (SubmissionStatus.ready_for_review, SubmissionStatus.reviewed):
+        raise HTTPException(409, f"The paper is {sub.status.value}: evaluate it fully first")
+    if grade.regrade_status in ("queued", "processing"):
+        raise HTTPException(409, "This question is already being re-evaluated")
+    if grade.status != GradeStatus.pending and not body.force:
+        raise HTTPException(409, "A TA-reviewed grade would be discarded; pass force=true to proceed")
+    query = select(Rubric).where(Rubric.exam_id == sub.exam_id)
+    rubric = db.scalar(query.where(Rubric.version == body.rubric_version) if body.rubric_version is not None else query.order_by(Rubric.version.desc()).limit(1))
+    if rubric is None:
+        raise HTTPException(422, f"No rubric version {body.rubric_version} for this exam" if body.rubric_version is not None else "Create a rubric first")
+    if db.scalar(select(Question.id).where(Question.rubric_id == rubric.id, Question.number == grade.question.number)) is None:
+        raise HTTPException(422, f"Question {grade.question.number} does not exist in rubric version {rubric.version}")
+    grade.regrade_status = "queued"
+    grade.regrade_rubric_id = rubric.id
+    grade.regrade_error = None
+    db.commit()
+    return QuestionRegradeOut(queued=1, rubric_version=rubric.version)
+
+
+class BulkQuestionRegradeIn(BaseModel):
+    submission_ids: list[int] = Field(min_length=1)
+    question_numbers: list[str] = Field(min_length=1)  # the questions to re-evaluate, in every selected paper
+    rubric_version: int | None = None  # None = the latest
+    force: bool = False  # allow discarding TA-reviewed grades of those questions
+
+
+class BulkQuestionRegradeOut(BaseModel):
+    queued: int  # questions queued
+    skipped: int  # questions left alone (see the endpoint's description)
+    papers: int  # papers that got at least one question queued
+    rubric_version: int | None
+
+
+@router.post("/submissions/bulk/regrade-questions", response_model=BulkQuestionRegradeOut, dependencies=[papers_tab])
+def regrade_questions_selected(body: BulkQuestionRegradeIn, db: Session = Depends(get_db)):
+    """Re-evaluate the chosen questions (by number) in every selected paper, each on the rubric version given (default: latest).
+    Questions are skipped when the paper isn't evaluated yet or is queued or being graded, when the question is already being
+    re-evaluated or is absent from that rubric version, and, unless force=true, when a TA has reviewed it."""
+    ids = set(body.submission_ids)
+    subs = db.scalars(select(Submission).where(Submission.id.in_(ids))).all()
+    if len(subs) != len(ids):
+        raise HTTPException(404, "Submission not found")
+    numbers = set(body.question_numbers)
+    rubrics: dict[int, Rubric] = {}
+    for exam_id in {s.exam_id for s in subs}:
+        q = select(Rubric).where(Rubric.exam_id == exam_id)
+        r = db.scalar(q.where(Rubric.version == body.rubric_version) if body.rubric_version is not None else q.order_by(Rubric.version.desc()).limit(1))
+        if r is None:
+            raise HTTPException(422, f"No rubric version {body.rubric_version} for this exam" if body.rubric_version is not None else "Create a rubric first")
+        rubrics[exam_id] = r
+    target_numbers = {
+        rid: set(db.scalars(select(Question.number).where(Question.rubric_id == rid))) for rid in {r.id for r in rubrics.values()}
+    }
+    queued = skipped = 0
+    touched: set[int] = set()
+    ready = [s for s in subs if s.status in (SubmissionStatus.ready_for_review, SubmissionStatus.reviewed)]
+    grades = db.scalars(
+        select(Grade).join(Question, Grade.question_id == Question.id).where(Grade.submission_id.in_([s.id for s in subs]), Question.number.in_(numbers))
+    ).all()
+    exam_of = {s.id: s.exam_id for s in subs}
+    ready_ids = {s.id for s in ready}
+    for g in grades:
+        rubric = rubrics[exam_of[g.submission_id]]
+        if (
+            g.submission_id not in ready_ids
+            or g.regrade_status in ("queued", "processing")
+            or (g.status != GradeStatus.pending and not body.force)
+            or g.question.number not in target_numbers[rubric.id]
+        ):
+            skipped += 1
+            continue
+        g.regrade_status, g.regrade_rubric_id, g.regrade_error = "queued", rubric.id, None
+        queued += 1
+        touched.add(g.submission_id)
+    db.commit()
+    return BulkQuestionRegradeOut(
+        queued=queued, skipped=skipped, papers=len(touched), rubric_version=next(iter(rubrics.values())).version if len({r.id for r in rubrics.values()}) == 1 else None
+    )
 
 
 class UsageWindow(BaseModel):

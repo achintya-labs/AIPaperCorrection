@@ -15,8 +15,10 @@ from app.grader.base import GraderProvider, PageImage, QuestionSpec, RubricSpec,
 from app.models import (
     Exam,
     Grade,
+    GradeStatus,
     GradingRun,
     Page,
+    Question,
     Rubric,
     SplitJob,
     SplitJobStatus,
@@ -83,8 +85,13 @@ def recover_stale(db: Session, older_than: timedelta) -> int:
         .where(SplitJob.status == SplitJobStatus.processing, SplitJob.claimed_at < cutoff)
         .values(status=SplitJobStatus.queued, claimed_at=None, claimed_by=None)
     )
+    r3 = db.execute(
+        update(Grade)
+        .where(Grade.regrade_status == "processing", Grade.regrade_claimed_at < cutoff)
+        .values(regrade_status="queued", regrade_claimed_at=None, regrade_claimed_by=None)
+    )
     db.commit()
-    return r1.rowcount + r2.rowcount
+    return r1.rowcount + r2.rowcount + r3.rowcount
 
 
 def recover_own(db: Session, worker_id: str) -> int:
@@ -104,8 +111,14 @@ def recover_own(db: Session, worker_id: str) -> int:
         .where(SplitJob.status == SplitJobStatus.processing, SplitJob.claimed_by == worker_id)
         .values(status=SplitJobStatus.queued, claimed_at=None, claimed_by=None)
     )
+    r3 = db.execute(
+        update(Grade)
+        .where(Grade.regrade_status == "processing", Grade.regrade_claimed_by == worker_id)
+        .values(regrade_status="queued", regrade_claimed_at=None, regrade_claimed_by=None)
+    )
     db.commit()
-    return r1.rowcount + r2.rowcount
+    return r1.rowcount + r2.rowcount + r3.rowcount
+
 
 def _rubric_for(db: Session, sub: Submission) -> Rubric | None:
     if sub.rubric_id:
@@ -268,3 +281,110 @@ def process_split(db: Session, job: SplitJob, provider: GraderProvider, storage:
         fresh.status = SplitJobStatus.failed
         fresh.error = msg
         db.commit()
+
+
+def claim_next_regrade(db: Session, worker_id: str | None = None) -> Grade | None:
+    """Atomically take the oldest queued single-question re-evaluation."""
+    if is_sqlite(db.get_bind()):
+        for _ in range(5):
+            cand = db.scalar(select(Grade.id).where(Grade.regrade_status == "queued").order_by(Grade.id).limit(1))
+            if cand is None:
+                return None
+            won = db.execute(
+                update(Grade)
+                .where(Grade.id == cand, Grade.regrade_status == "queued")
+                .values(regrade_status="processing", regrade_claimed_at=utcnow(), regrade_claimed_by=worker_id, regrade_error=None)
+            )
+            db.commit()
+            if won.rowcount == 1:
+                return db.get(Grade, cand, populate_existing=True)
+        return None
+    g = db.scalar(
+        select(Grade).where(Grade.regrade_status == "queued").order_by(Grade.id).with_for_update(skip_locked=True).limit(1)
+    )
+    if g is None:
+        return None
+    g.regrade_status = "processing"
+    g.regrade_claimed_at = utcnow()
+    g.regrade_claimed_by = worker_id
+    g.regrade_error = None
+    db.commit()
+    return g
+
+
+def _regrade_failed(db: Session, grade_id: int, sub_id: int, provider: GraderProvider, model: str, msg: str) -> None:
+    log.warning("re-evaluation of grade %s failed (provider=%s model=%s): %s", grade_id, provider.name, model, msg)
+    db.rollback()
+    g = db.get(Grade, grade_id)
+    if g is None:  # the paper was regraded or deleted meanwhile
+        return
+    # The grade keeps its old values; only the job is marked failed (the TA can try again).
+    g.regrade_status = "failed"
+    g.regrade_error = msg
+    g.regrade_claimed_at = None
+    g.regrade_claimed_by = None
+    db.add(GradingRun(submission_id=sub_id, provider=provider.name, model=model, error=f"question re-evaluation: {msg}"))
+    db.commit()
+
+
+def process_regrade(db: Session, grade: Grade, provider: GraderProvider, storage: Storage, settings: Settings) -> None:
+    """Evaluate ONE question again, on the pages the first full evaluation found it on, and against the rubric version the
+    job names (the question with the same number there). Never raises; failures leave the grade as it was."""
+    grade_id, sub_id = grade.id, grade.submission_id
+    exam_id = db.scalar(select(Submission.exam_id).where(Submission.id == sub_id))
+    exam = db.get(Exam, exam_id)
+    model = (exam.model_override if exam else None) or settings.claude_model
+    try:
+        number = grade.question.number
+        target_rubric_id = grade.regrade_rubric_id or grade.question.rubric_id
+        target = db.scalar(select(Question).where(Question.rubric_id == target_rubric_id, Question.number == number))
+        if target is None:
+            return _regrade_failed(db, grade_id, sub_id, provider, model, f"Question {number} does not exist in that rubric version")
+        target_id = target.id
+        spec = RubricSpec(
+            questions=[
+                QuestionSpec(
+                    number=target.number,
+                    text=target.text,
+                    max_points=target.max_points,
+                    expected_answer=target.expected_answer,
+                    criteria=target.criteria or [],
+                )
+            ]
+        )
+        pages = db.scalars(select(Page).where(Page.submission_id == sub_id).order_by(Page.index)).all()
+        # Only the pages the full evaluation found this question on (all pages if it found none).
+        chosen = [p for p in pages if number in (p.question_numbers or [])] or list(pages)
+        if not chosen:
+            return _regrade_failed(db, grade_id, sub_id, provider, model, "The paper has no pages")
+        images = [PageImage(index=i, png=storage.read(p.image_path)) for i, p in enumerate(chosen, start=1)]
+        db.rollback()  # no open transaction during the model call
+        outcome = provider.grade(images, spec, model)
+        q = next(x for x in outcome.result.questions if x.question_number == number)
+    except Exception as e:
+        return _regrade_failed(db, grade_id, sub_id, provider, model, str(e) or type(e).__name__)
+
+    try:
+        g = db.get(Grade, grade_id)
+        if g is None:  # the whole paper was regraded or deleted meanwhile
+            return
+        g.question_id = target_id
+        g.ai_score, g.ai_feedback, g.ai_note, g.ai_confidence = q.score, q.feedback, q.note, q.confidence
+        g.final_score = g.final_feedback = g.reviewed_by = g.reviewed_at = None
+        g.status = GradeStatus.pending
+        g.version += 1  # an open review of the old values now gets the "changed by someone else" 409
+        g.regrade_status = g.regrade_rubric_id = g.regrade_error = g.regrade_claimed_at = g.regrade_claimed_by = None
+        sub = db.get(Submission, sub_id)
+        if sub is not None and sub.status == SubmissionStatus.reviewed:
+            sub.status = SubmissionStatus.ready_for_review  # a grade needs review again
+        db.add(
+            GradingRun(
+                submission_id=sub_id,
+                provider=provider.name,
+                model=outcome.model or model,
+                raw_output=f"question {number} re-evaluated on {len(images)} page(s)\n{outcome.raw_output}",
+            )
+        )
+        db.commit()
+    except Exception as e:
+        _regrade_failed(db, grade_id, sub_id, provider, model, f"Saving results failed: {e}")

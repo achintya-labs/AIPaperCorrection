@@ -177,8 +177,17 @@ class Grade(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Optimistic lock: TA edits must send the version they read; stale writes get a 409.
     version: Mapped[int] = mapped_column(Integer, default=1)
+    # Re-evaluating just this question (after a full evaluation, when its pages are known): a queued job on the grade itself.
+    # None = nothing pending; "queued" / "processing" / "failed" (regrade_error says why; the grade keeps its old values).
+    regrade_status: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    # The rubric version to evaluate it on (the question with the same number there); the grade then belongs to that version.
+    regrade_rubric_id: Mapped[int | None] = mapped_column(ForeignKey("rubrics.id"), nullable=True)
+    regrade_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    regrade_claimed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    regrade_claimed_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     submission: Mapped[Submission] = relationship(back_populates="grades")
     question: Mapped[Question] = relationship()
+    regrade_rubric: Mapped["Rubric | None"] = relationship(foreign_keys=[regrade_rubric_id])
 
 
 class GradingRun(Base):

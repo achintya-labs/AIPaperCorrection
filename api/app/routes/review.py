@@ -14,7 +14,7 @@ from app.auth import current_user, require_permission
 from app.permissions import Permission
 from app.db import get_db
 from app.grader.base import score_floor
-from app.models import Exam, Grade, GradeStatus, Page, Submission, SubmissionStatus, User
+from app.models import Exam, Grade, GradeStatus, Page, Question, Submission, SubmissionStatus, User
 from app.routes.exams import latest_rubric
 from app.routes.submissions import SubmissionOut, get_visible_submission, visible_submissions
 from app.storage import Storage, get_storage
@@ -50,6 +50,12 @@ class GradeOut(BaseModel):
     status: GradeStatus
     version: int
     reviewed_by: int | None
+    # The rubric version this question was evaluated on (a question re-evaluated later may be on a newer one than the rest of the paper)
+    rubric_version: int
+    # A queued / running / failed single-question re-evaluation, and the version it will use
+    regrade_status: str | None = None
+    regrade_error: str | None = None
+    regrade_rubric_version: int | None = None
 
 
 class SubmissionDetail(SubmissionOut):
@@ -83,18 +89,25 @@ def grade_out(g: Grade) -> GradeOut:
         status=g.status,
         version=g.version,
         reviewed_by=g.reviewed_by,
+        rubric_version=q.rubric.version,
+        regrade_status=g.regrade_status,
+        regrade_error=g.regrade_error,
+        regrade_rubric_version=g.regrade_rubric.version if g.regrade_rubric else None,
     )
 
 
 @router.get("/submissions/{submission_id}/detail", response_model=SubmissionDetail)
 def submission_detail(sub: Submission = Depends(get_visible_submission), db: Session = Depends(get_db)):
     grades = db.scalars(
-        select(Grade).where(Grade.submission_id == sub.id).options(selectinload(Grade.question))
+        select(Grade)
+        .where(Grade.submission_id == sub.id)
+        .options(selectinload(Grade.question).selectinload(Question.rubric), selectinload(Grade.regrade_rubric))
     ).all()
-    # Same order as the rubric. A paper's grades all belong to one rubric version, so positions compare.
+    # Rubric order (a re-evaluated question may be on another version; positions still read naturally).
     grades.sort(key=lambda g: (g.question.position, g.question_id))
     pages = db.scalars(select(Page).where(Page.submission_id == sub.id).order_by(Page.index)).all()
     base = SubmissionOut.model_validate(sub).model_dump()
+    base["rubric_versions"] = sorted({g.question.rubric.version for g in grades})
     return SubmissionDetail(
         **base,
         error=sub.error,

@@ -10,7 +10,7 @@ from app.db import get_db
 from app import deletion
 from app.permissions import Permission, permissions_for
 from app.routes.exams import visible_exams
-from app.models import Exam, Grade, GradeStatus, Question, Role, Student, Submission, SubmissionStatus, User
+from app.models import Exam, Grade, GradeStatus, Question, Role, Rubric, Student, Submission, SubmissionStatus, User
 from app.storage import Storage, get_storage
 
 router = APIRouter(tags=["submissions"])
@@ -45,6 +45,8 @@ class SubmissionOut(BaseModel):
     min_confidence: float | None = None
     score_total: float | None = None
     max_score: float | None = None
+    # Which rubric versions the paper's grades were evaluated on (more than one after single questions were re-evaluated)
+    rubric_versions: list[int] = []
 
     model_config = {"from_attributes": True}
 
@@ -180,9 +182,19 @@ def list_submissions(
             .group_by(Grade.submission_id)
         )
     }
+    versions: dict[int, set[int]] = {}
+    for sid, ver in db.execute(
+        select(Grade.submission_id, Rubric.version)
+        .join(Question, Grade.question_id == Question.id)
+        .join(Rubric, Question.rubric_id == Rubric.id)
+        .where(Grade.submission_id.in_([s.id for s in subs]))
+        .distinct()
+    ):
+        versions.setdefault(sid, set()).add(ver)
     out = []
     for s in subs:
         item = SubmissionOut.model_validate(s)
+        item.rubric_versions = sorted(versions.get(s.id, ()))
         if p := progress.get(s.id):
             item.grades_total, item.grades_reviewed = p.total, int(p.reviewed or 0)
             item.min_confidence = p.min_conf

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, errMsg } from "../lib/api";
-import type { Grade, SubmissionDetail } from "../lib/types";
+import type { Grade, RubricVersion, SubmissionDetail, User } from "../lib/types";
+import { can } from "../lib/access";
+import { confirmBox } from "../lib/dialog";
 import { pageScrollFor } from "../lib/dockedScroll";
-import { Alert, ConfidenceBadge, StatusBadge, fmt } from "./ui";
+import { Alert, ConfidenceBadge, RegradeIcon, RubricBadge, StatusBadge, fmt } from "./ui";
 
 interface Draft { score: string; feedback: string }
 const LOW = 0.35;
@@ -21,6 +23,9 @@ export default function Review({ id }: { id: number }) {
   const [busy, setBusy] = useState<number | "complete" | null>(null);
   // Per-grade notice, e.g. "changed by someone else".
   const [notes, setNotes] = useState<Record<number, { tone: "bad" | "warn" | "ok"; text: string }>>({});
+  // Re-evaluating a single question (admins): which grade has its panel open, and the rubric version chosen for it.
+  const [canManage, setCanManage] = useState(false);
+  const [versions, setVersions] = useState<RubricVersion[]>([]);
 
   const load = useCallback(async (isAlive: () => boolean = () => true) => {
     try {
@@ -35,8 +40,42 @@ export default function Review({ id }: { id: number }) {
   useEffect(() => {
     let alive = true;
     load(() => alive);
+    api<User>("/auth/me").then((u) => { if (alive) setCanManage(can(u.permissions, "papers.manage")); }).catch(() => {});
     return () => { alive = false; };
   }, [load]);
+  const examId = detail?.exam_id;
+  useEffect(() => {
+    if (examId == null) return;
+    let alive = true;
+    api<RubricVersion[]>(`/exams/${examId}/rubrics`).then((v) => { if (alive) setVersions(v); }).catch(() => {});
+    return () => { alive = false; };
+  }, [examId]);
+
+  // While a question is being re-evaluated, look for the result every few seconds. A grade that came back changed (a new version) is
+  // replaced and its draft reset; the others only take over the re-evaluation status, so edits in progress are not lost.
+  const detailRef = useRef<SubmissionDetail | null>(null);
+  detailRef.current = detail;
+  const waiting = detail?.grades.some((g) => g.regrade_status === "queued" || g.regrade_status === "processing") ?? false;
+  useEffect(() => {
+    if (!waiting) return;
+    let alive = true;
+    const t = setInterval(async () => {
+      try {
+        const d = await api<SubmissionDetail>(`/submissions/${id}/detail`);
+        const cur = detailRef.current;
+        if (!alive || !cur) return;
+        const changed = new Set<number>();
+        const grades = d.grades.map((n) => {
+          const old = cur.grades.find((g) => g.id === n.id);
+          if (!old || old.version !== n.version) { changed.add(n.id); return n; }
+          return { ...old, regrade_status: n.regrade_status, regrade_error: n.regrade_error, regrade_rubric_version: n.regrade_rubric_version };
+        });
+        setDetail({ ...cur, status: d.status, rubric_versions: d.rubric_versions, grades });
+        if (changed.size) setDrafts((all) => ({ ...all, ...Object.fromEntries(grades.filter((g) => changed.has(g.id)).map((g) => [g.id, baseline(g)])) }));
+      } catch { /* try again on the next tick */ }
+    }, 3000);
+    return () => { alive = false; clearInterval(t); };
+  }, [waiting, id]);
 
   // A new page starts at its top, not wherever the previous one was scrolled to.
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -137,6 +176,35 @@ export default function Review({ id }: { id: number }) {
     }
   }
 
+  const latest = versions[0]?.version ?? null;
+
+  /** Queue a re-evaluation of one question on the latest rubric version; the poll above picks the result up. */
+  async function startRegrade(g: Grade) {
+    const target = latest ?? g.rubric_version;
+    const dirty = isDirty(g);
+    if ((g.status !== "pending" || dirty) && !(await confirmBox({
+      title: `Re-evaluate question ${g.question_number}?`,
+      message: `This will re-evaluate on rubric version ${target} using only the page(s) this question is on.` +
+        (g.status !== "pending" ? " Your review of this question will be discarded." : "") +
+        (dirty ? " Your unsaved edits will be discarded." : ""),
+      confirmLabel: "Re-evaluate",
+      danger: true,
+    }))) return;
+    setBusy(g.id);
+    setNotes((n) => { const { [g.id]: _, ...rest } = n; return rest; });
+    try {
+      const r = await api<{ rubric_version: number }>(`/grades/${g.id}/regrade`, {
+        method: "POST",
+        json: { rubric_version: target, force: g.status !== "pending" },
+      });
+      replaceGrade({ ...g, regrade_status: "queued", regrade_error: null, regrade_rubric_version: r.rubric_version });
+    } catch (e) {
+      setNotes((n) => ({ ...n, [g.id]: { tone: "bad", text: errMsg(e) } }));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function complete() {
     setBusy("complete");
     try {
@@ -174,6 +242,7 @@ export default function Review({ id }: { id: number }) {
         <div className="row">
           <StatusBadge status={detail.status} />
           <ConfidenceBadge value={detail.overall_confidence} label="overall" />
+          <RubricBadge versions={detail.rubric_versions} latest={latest} />
           <strong>{fmt(total)} / {fmt(maxTotal)} pts</strong>
           <a className="btn" href={`/api/submissions/${id}/export.pdf`}>Export PDF</a>
           {completeButton}
@@ -225,6 +294,7 @@ export default function Review({ id }: { id: number }) {
                 <div className="row between">
                   <h3 style={{ margin: 0 }}>Question {g.question_number} <span className="muted">· max {fmt(g.max_points)}</span></h3>
                   <div className="row">
+                    <RubricBadge versions={[g.rubric_version]} latest={latest} />
                     <StatusBadge status={g.status} />
                     <ConfidenceBadge value={g.ai_confidence} />
                   </div>
@@ -232,7 +302,8 @@ export default function Review({ id }: { id: number }) {
                 {g.question_text && <p className="small muted" style={{ margin: ".35rem 0" }}>{g.question_text}</p>}
                 {(g.expected_answer || g.criteria.length > 0) && (
                   <details className="small" onClick={(e) => e.stopPropagation()}>
-                    <summary>Rubric</summary>
+                    <summary>Rubric (version {g.rubric_version}){" "}
+                      <a href={`/admin/exams/${detail.exam_id}#rubric`} onClick={(e) => e.stopPropagation()}>all versions</a></summary>
                     {g.expected_answer && <div className="multiline"><strong>Expected:</strong>{"\n"}{g.expected_answer}</div>}
                     <ul>{g.criteria.map((c, i) => <li key={i}>{c.description} ({fmt(c.points)})</li>)}</ul>
                   </details>
@@ -263,6 +334,14 @@ export default function Review({ id }: { id: number }) {
                       onChange={(e) => setDraft(g, { feedback: e.target.value })} />
                   </div>
                   {note && <div style={{ marginBottom: ".5rem" }}><Alert tone={note.tone}>{note.text}</Alert></div>}
+                  {(g.regrade_status === "queued" || g.regrade_status === "processing") && (
+                    <div style={{ marginBottom: ".5rem" }}>
+                      <Alert>Re-evaluating this question on rubric version {g.regrade_rubric_version ?? "?"}{g.regrade_status === "processing" ? "…" : " (waiting for a worker)"}</Alert>
+                    </div>
+                  )}
+                  {g.regrade_status === "failed" && (
+                    <div style={{ marginBottom: ".5rem" }}><Alert tone="bad">The re-evaluation failed, the grade is unchanged: {g.regrade_error}</Alert></div>
+                  )}
                   <div className="row">
                     <button className="primary" disabled={!editable || busy !== null || !!err || !dirty} onClick={() => save(g, d)}>
                       {busy === g.id ? "Saving…" : "Save changes"}
@@ -273,6 +352,14 @@ export default function Review({ id }: { id: number }) {
                       Approve AI grade
                     </button>
                     <button className="link" disabled={!dirty} onClick={() => setDrafts((all) => ({ ...all, [g.id]: baseline(g) }))}>Reset</button>
+                    {canManage && (
+                      <button type="button" className="btn-icon-text" disabled={!editable || busy !== null || g.regrade_status === "queued" || g.regrade_status === "processing"}
+                        title={`Re-evaluate this question on the latest rubric (v${latest ?? g.rubric_version})`}
+                        onClick={() => startRegrade(g)}>
+                        <RegradeIcon />
+                        <span>{busy === g.id ? "Starting…" : "Re-evaluate"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>

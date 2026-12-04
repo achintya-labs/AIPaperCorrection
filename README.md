@@ -89,7 +89,10 @@ Commands from older versions (`pull`, `pullup`, `login`, `export-users`, `env`, 
    the boundaries and roll numbers). Preview first, assign TAs while importing or later.
 3. **Papers tab:** nothing is graded automatically. *Grade* one paper, tick several and *Grade selected*, or *Grade all ungraded*.
    Tick papers to assign TAs in bulk (add, set, remove, or deal them out round robin across chosen TAs), export PDFs (graded papers annotated, ungraded as the original scan), or delete.
-4. Papers go `uploaded` → `queued` → `grading` → `ready for review`. Check Claude's remaining plan quota with **Admin → Models → Check quota**.
+4. Papers go `uploaded` → `queued` → `grading` → `ready for review`. Each paper (Papers table) and each question (review page) shows the **rubric version** it was
+   evaluated on. After the first full evaluation you can **re-evaluate a single question** from the review page (admins): pick a rubric version, and only the pages that
+   question is on go to Claude; the question then needs review again and a paper can mix versions (shown as `rubric v1 + v2`). The Rubric tab keeps **every version**
+   readable, old ones included. Check Claude's remaining plan quota with **Admin → Models → Check quota**.
 5. Export grades (CSV) and annotated PDFs (ZIP) from the Papers tab when the TAs are done.
 
 ### TA: review

@@ -47,7 +47,7 @@ Container names are `papergrader-<role>` (`./run.sh status`); service names, use
 |---|---|---|---|
 | API (auth, import, grading, review, deletion, runner, docs drift) | `api/tests` | SQLite, a stand-in `claude` executable, a fake Tinyauth identity and a fake directory (`tests/support.py`: `login(client, email)` acts as that person) | ~8 s |
 | Sign-in (`tests/test_identity.py`: the visitor's cookie is checked with Tinyauth, forged cookies and identity headers are refused, the answer is cached, the instance is chosen by host; `tests/test_sso.py`: LDAP -> cache row, roles from groups, not enrolled, directory listing, import of never-signed-in TAs, the LDAP client against an in-memory server, the user export) | `api/tests` | a fake directory and ldap3's mock server | ~1 s |
-| Web unit tests (table search, cross-site request check, import button state, logout address) | `web/src/lib/*.test.ts` | Node's built-in runner | <1 s |
+| Web unit tests (table search, cross-site request check, import button state) | `web/src/lib/*.test.ts` | Node's built-in runner | <1 s |
 | Type check and build | `web/` | `astro sync` (generates the `astro:*` types), `tsc`, `astro build` | ~10 s |
 | SQLite engine used by the tests (`tests/test_sqlite_mode.py`: migrations on a file, pragmas, racing claims) | `api/tests` | a temporary SQLite file | ~2 s |
 | Postgres-only (foreign keys, row locks, job claiming, migrations) | `api/tests_pg` | a real Postgres; skipped unless `PG_TEST_URL` is set | ~2 s |
@@ -140,7 +140,7 @@ The same run also creates a **GitHub Release** with `papergrader-v1.0.0.tar.gz` 
 
 **`run.sh` and the images are version-locked.** The release workflow bakes the tag into the bundle twice: `VERSION=v1.0.0` in `run.sh`, and in the bundle's compose file every
 image is `ghcr.io/<owner>/<repo>/<name>:${PAPERGRADER_TAG:-v1.0.0}` (the tag string `docker/metadata-action` pushes for a tag ref, `type=ref,event=tag`). Each step has a `grep` assertion in the workflow.
-`latest` is **no longer pushed** (an old bundle's `pullup` pulls `latest` and would otherwise get new images under an old compose file, which cannot work together); it stays at the last release made before the version lock. `./run.sh update` asks GitHub for the newest release (3 s timeout and silent when `up` checks), downloads that release's bundle,
+The tag is also built into the **web image** (`APP_VERSION` build argument, an `ENV` in the image) and shown in the app's footer; a git checkout shows `git describe` (set by `./run.sh up`), or `dev`. `latest` is **no longer pushed** (an old bundle's `pullup` pulls `latest` and would otherwise get new images under an old compose file, which cannot work together); it stays at the last release made before the version lock. `./run.sh update` asks GitHub for the newest release (3 s timeout and silent when `up` checks), downloads that release's bundle,
 copies its files over the install (never `.env`, certificates or data), replaces `run.sh` last (a new file moved into place, so the running shell isn't disturbed) and runs `./run.sh up`
 from the new `run.sh`, which pulls exactly the images of that release. `./run.sh update v1.0.0` installs a given release (a release the API lists as the newest also works for prereleases such as `-beta` tags,
 as long as the release isn't marked a prerelease on GitHub: `releases/latest` skips those, so `update` then falls back to the newest entry of the release list). The

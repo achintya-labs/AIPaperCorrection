@@ -15,3 +15,5 @@ FROM docker.io/library/caddy:2
 
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 COPY gateway/Caddyfile /etc/caddy/Caddyfile
+# The app's icon, served in place of Tinyauth's on the login addresses (see login_assets in the Caddyfile; regenerate with scripts/make-branding.py)
+COPY gateway/branding /srv/branding

@@ -1,15 +1,17 @@
 ---
 import "../styles.css";
+import { faGithub } from "@fortawesome/free-brands-svg-icons";
 import DialogHost from "../components/DialogHost";
 import { can } from "../lib/access";
-import { logoutUrlFor } from "../lib/logout";
+
+const [ghW, ghH, , , ghPath] = faGithub.icon;
 
 interface Props { title: string; wide?: boolean }
 const { title, wide = false } = Astro.props;
 const user = Astro.locals.user;
 const path = Astro.url.pathname;
-// Behind the gateway the Host header is the domain the person used; an extra domain has its own login portal to log out of.
-const logoutUrl = logoutUrlFor(Astro.request.headers.get("x-forwarded-host") ?? Astro.request.headers.get("host"), process.env.LOGOUT_URL ?? "", process.env.EXTRA_DOMAINS);
+// Burned into the image at build time (APP_VERSION); "dev" outside a release.
+const version = process.env.APP_VERSION || "dev";
 ---
 <!doctype html>
 <html lang="en">
@@ -43,13 +45,38 @@ const logoutUrl = logoutUrlFor(Astro.request.headers.get("x-forwarded-host") ?? 
             </span>
             <span class="badge neutral">{user.role === "admin" ? "Admin" : "TA"}</span>
           </a>
-          {logoutUrl && <a class="btn" href={logoutUrl}>Log out</a>}
+          <button type="button" id="logout" title="Sign out of Paper Grader">Log out</button>
         </div>
       </header>
     )}
     <main class:list={["container", { wide }]}>
       <slot />
     </main>
+    <footer class="site-footer">
+      <span>Designed by Achintya Raghavan</span>
+      <span aria-hidden="true">·</span>
+      <a href="https://github.com/achintya-labs/AIPaperCorrection" target="_blank" rel="noopener noreferrer">
+        <svg viewBox={`0 0 ${ghW} ${ghH}`} fill="currentColor" aria-hidden="true">
+          <path d={Array.isArray(ghPath) ? ghPath.join(" ") : ghPath} />
+        </svg>
+        <span>GitHub</span>
+      </a>
+      <span aria-hidden="true">·</span>
+      <span class="muted" title="The release this app was built from">{version}</span>
+    </footer>
     <DialogHost client:load />
+    <script>
+      // Ends the sign-in session for real (the API asks Tinyauth to log out and clears its cookie), then goes back to the app: the gateway
+      // sees a signed-out visitor and shows the login screen, which returns to the app after signing in.
+      document.getElementById("logout")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget as HTMLButtonElement;
+        btn.disabled = true;
+        try {
+          await fetch("/api/auth/logout", { method: "POST", headers: { "content-type": "application/json" } });
+        } finally {
+          window.location.href = "/";
+        }
+      });
+    </script>
 </body>
 </html>

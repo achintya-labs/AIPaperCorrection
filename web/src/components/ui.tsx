@@ -33,6 +33,19 @@ export function StatusBadge({ status }: { status: SubmissionStatus | GradeStatus
   return <span className={`badge ${STATUS_TONE[status]}`}>{STATUS_LABEL[status] ?? status}</span>;
 }
 
+/** Which rubric version(s) a paper or question was evaluated on: "v2", or "v1 + v2" when single questions were re-evaluated on another. */
+export function RubricBadge({ versions, latest }: { versions: number[] | undefined; latest?: number | null }) {
+  if (!versions || versions.length === 0) return <span className="muted">–</span>;
+  const old = latest != null && versions.some((v) => v < latest);
+  const label = versions.map((v) => `v${v}`).join(" + ");
+  return (
+    <span className={`badge ${old ? "warn" : "neutral"}`}
+      title={`Evaluated on rubric version${versions.length > 1 ? "s" : ""} ${versions.join(", ")}${latest != null ? (old ? `; the latest is ${latest}` : " (the latest)") : ""}`}>
+      rubric {label}
+    </span>
+  );
+}
+
 export function Alert({ tone = "", children }: { tone?: "" | "bad" | "warn" | "ok"; children: ReactNode }) {
   return <div className={`alert ${tone}`} role={tone === "bad" ? "alert" : "status"}>{children}</div>;
 }

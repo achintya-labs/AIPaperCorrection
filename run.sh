@@ -40,8 +40,59 @@ cd "$(dirname "$0")"
 # Baked in by the release workflow (it rewrites this line in the bundle); "dev" in a git checkout.
 VERSION=dev
 
-die() { echo "run.sh: $*" >&2; exit 1; }
-warn() { echo "run.sh: warning: $*" >&2; }
+# ---------------------------------------------------------------- output
+# What run.sh says is short and structured: a bold header per step, one line per thing done (tick, label, seconds when slow), and the
+# noisy output of podman and podman-compose goes to ./.run.log, shown (its tail) only when something fails. Colours and symbols only on a
+# terminal; NO_COLOR turns the colours off, and a non-UTF-8 locale gets plain ASCII symbols.
+ESC=$(printf '\033')
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+  R="$ESC[0m"; BD="$ESC[1m"; DM="$ESC[2m"; RD="$ESC[31m"; GN="$ESC[32m"; YL="$ESC[33m"; CY="$ESC[36m"; TTY=1
+else
+  R=""; BD=""; DM=""; RD=""; GN=""; YL=""; CY=""; TTY=""
+fi
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *UTF-8*|*utf-8*|*UTF8*|*utf8*) S_OK="✓"; S_BAD="✗"; S_STEP="▸"; S_DOT="·"; S_WAIT="…"; S_WARN="!"; S_HINT="→"; S_UP="●" ;;
+  *) S_OK="+"; S_BAD="x"; S_STEP=">"; S_DOT="-"; S_WAIT="..."; S_WARN="!"; S_HINT="->"; S_UP="*" ;;
+esac
+RUNLOG=.run.log
+
+banner() { printf '%sPaper Grader%s %s%s%s\n' "$BD" "$R" "$DM" "$VERSION" "$R"; }
+step() { printf '\n%s%s %s%s\n' "$BD$CY" "$S_STEP" "$*" "$R"; }
+ok() { printf '  %s%s%s %s\n' "$GN" "$S_OK" "$R" "$*"; }
+info() { printf '  %s%s%s %s\n' "$DM" "$S_DOT" "$R" "$*"; }
+note() { printf '      %s%s%s\n' "$DM" "$*" "$R"; }
+hint() { printf '  %s%s%s %s\n' "$YL" "$S_HINT" "$R" "$*"; }
+warn() { printf '  %s%s%s %s\n' "$YL" "$S_WARN" "$R" "$*" >&2; }
+die() { printf '\n%s%s %s%s\n' "$RD$BD" "$S_BAD" "$*" "$R" >&2; exit 1; }
+CFG_SHOWN=""
+cfg_step() { [ -n "$CFG_SHOWN" ] || { step "Configuration"; CFG_SHOWN=1; }; }
+
+# task_try LABEL CMD...: run CMD quietly (its output goes to .run.log) and show one line for it. Returns 1 if it failed, after showing the end
+# of its output. task is the same but stops run.sh on failure. wait_until SECONDS CMD...: retry CMD once a second.
+task_try() {
+  label=$1; shift
+  tmp=$(mktemp)
+  t0=$(date +%s)
+  [ -z "$TTY" ] || printf '  %s%s%s %s' "$DM" "$S_WAIT" "$R" "$label"
+  if "$@" > "$tmp" 2>&1 < /dev/null; then rc=0; else rc=1; fi
+  dt=$(( $(date +%s) - t0 ))
+  { printf '=== %s\n' "$label"; cat "$tmp"; } >> "$RUNLOG" 2>/dev/null || true
+  [ -z "$TTY" ] || printf '\r%s[K' "$ESC"
+  if [ "$rc" = 0 ]; then
+    printf '  %s%s%s %s' "$GN" "$S_OK" "$R" "$label"
+    [ "$dt" -lt 3 ] || printf ' %s(%ss)%s' "$DM" "$dt" "$R"
+    printf '\n'
+  else
+    printf '  %s%s %s%s\n' "$RD" "$S_BAD" "$label" "$R"
+    tail -n 20 "$tmp" | sed "s/^/      $DM/; s/\$/$R/"
+    printf '      %sfull output: %s%s\n' "$DM" "$RUNLOG" "$R"
+  fi
+  rm -f "$tmp"
+  return "$rc"
+}
+task() { task_try "$@" || exit 1; }
+wait_until() { n=$1; shift; i=0; until "$@" > /dev/null 2>&1; do i=$((i+1)); [ "$i" -lt "$n" ] || return 1; sleep 1; done; }
+
 rand_hex() {
   if command -v openssl >/dev/null 2>&1; then openssl rand -hex "$1"
   else head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
@@ -77,7 +128,9 @@ case "$CMD" in
 esac
 [ "$CMD" != help ] || exec "$0" --help
 if [ "$CMD" = version ]; then echo "Paper Grader $VERSION"; exit 0; fi
-case "$CMD" in dev|update) ;; *) echo "Paper Grader $VERSION" ;; esac
+# compose and logs print someone else's output on stdout (a pg_dump, say, redirected to a file): run.sh's own messages go to stderr then.
+case "$CMD" in compose|logs) exec 3>&1 1>&2 ;; caddy) [ "${1:-}" != --show ] || exec 3>&1 1>&2 ;; esac
+case "$CMD" in dev|update) ;; *) banner ;; esac
 
 # A release bundle has no source tree: its compose file names the images of this exact version, which are pulled.
 PUBLISHED=0
@@ -126,8 +179,7 @@ check_update() {
   latest=$(latest_release "$repo" 3); [ -n "$latest" ] || return 0
   [ "${latest#v}" != "${VERSION#v}" ] || return 0
   [ "$(printf '%s\n%s\n' "${VERSION#v}" "${latest#v}" | sort -V | tail -1)" = "${latest#v}" ] || return 0
-  echo "A new version is available: $latest (this is $VERSION). Update with:  ./run.sh update"
-  echo
+  hint "A new version is available: $latest (this is $VERSION). Update with  ./run.sh update"
 }
 # Replace this install's run.sh and compose file with another release's. The images are named by that compose file, so a release's
 # run.sh and its images are always the same version. .env, certificates and data are never touched.
@@ -141,18 +193,20 @@ do_update() {
   [ -n "$tag" ] || die "could not find the latest release of $repo (offline?)"
   case "$tag" in v*) ;; [0-9]*) tag=v$tag ;; esac
   case "$tag" in *[!A-Za-z0-9._-]*) die "'$tag' is not a release name" ;; esac
-  if [ "$tag" = "$VERSION" ]; then echo "Already on $VERSION."; return 0; fi
-  if [ "$check" = 1 ]; then echo "$tag is available (this is $VERSION). Update with:  ./run.sh update"; return 0; fi
+  if [ "$tag" = "$VERSION" ]; then banner; ok "Already on the newest release ($VERSION)"; return 0; fi
+  if [ "$check" = 1 ]; then banner; hint "$tag is available (this is $VERSION). Update with  ./run.sh update"; return 0; fi
   if [ "$(printf '%s\n%s\n' "${VERSION#v}" "${tag#v}" | sort -V | tail -1)" = "${VERSION#v}" ]; then
     warn "$tag is OLDER than $VERSION. Releases migrate the database forward only; an older release may not start on data an newer one has changed."
   fi
-  echo "Updating $VERSION -> $tag ..."
+  banner
+  step "Updating $VERSION $S_HINT $tag"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/papergrader-update.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   fetch "https://github.com/$repo/releases/download/$tag/papergrader-$tag.tar.gz" 300 > "$tmp/bundle.tar.gz" && [ -s "$tmp/bundle.tar.gz" ] \
     || die "could not download release $tag of $repo (no such release, or offline)"
   tar -tzf "$tmp/bundle.tar.gz" | grep -qv "^papergrader-$tag/" && die "the bundle has unexpected paths; refusing to extract it"
   tar -tzf "$tmp/bundle.tar.gz" | grep -q '\.\./' && die "the bundle has unexpected paths; refusing to extract it"
+  ok "Downloaded release $tag"
   mkdir "$tmp/x" && tar -xzf "$tmp/bundle.tar.gz" -C "$tmp/x" || die "could not unpack the bundle"
   new="$tmp/x/papergrader-$tag"
   [ -f "$new/run.sh" ] && [ -f "$new/docker-compose.yml" ] || die "the bundle is missing run.sh or docker-compose.yml"
@@ -164,8 +218,7 @@ do_update() {
   done
   cp "$new/run.sh" run.sh.new && chmod 755 run.sh.new && mv run.sh.new run.sh
   trap - EXIT; rm -rf "$tmp"
-  echo "Installed $tag. Restarting on it ..."
-  echo
+  ok "Installed $tag (run.sh and compose file; .env, certificates and data untouched)"
   exec ./run.sh up
 }
 case "$CMD" in
@@ -217,11 +270,9 @@ else
     die "podman-compose is not installed and there is no python3 to install it with. Install podman-compose (e.g. 'sudo dnf install podman-compose') or python3, then run ./run.sh again."
   fi
   if [ ! -x ./.venv/bin/python ]; then
-    echo "Creating ./.venv with $PYBIN ..."
-    "$PYBIN" -m venv .venv || die "could not create ./.venv (Debian/Ubuntu: sudo apt install python3-venv)."
+    task "Creating ./.venv with $PYBIN" "$PYBIN" -m venv .venv
   fi
-  echo "Installing podman-compose into ./.venv ..."
-  ./.venv/bin/pip install --quiet --disable-pip-version-check podman-compose || die "could not install podman-compose into ./.venv (no network?)"
+  task "Installing podman-compose into ./.venv" ./.venv/bin/pip install --quiet --disable-pip-version-check podman-compose
   PC=$PWD/.venv/bin/podman-compose
 fi
 
@@ -246,7 +297,6 @@ ensure_sso_env() { # ensure_sso_env DOMAIN PORT
   setenv HTTPS_PORT "$port"
   setenv_missing ALLOWED_HOSTS "localhost,127.0.0.1"
   case ",$(env_get ALLOWED_HOSTS)," in *",$d,"*) ;; *) setenv ALLOWED_HOSTS "$(env_get ALLOWED_HOSTS),$d" ;; esac
-  setenv LOGOUT_URL "https://auth.$d:$port/logout"
   setenv LDAP_ADMIN_URL "https://lldap.$d:$port"
 }
 
@@ -261,8 +311,10 @@ make_env() {
   setenv DB_PASSWORD "$(rand_hex 16)"
   setenv BOOTSTRAP_ADMIN_EMAIL "$admin_email"
   ensure_sso_env "${DOMAIN_ARG:-lan.internal}" "${HTTPS_PORT_ARG:-5904}"
-  echo "Created .env with new random secrets (mode 600)."
-  echo "  First admin:  user 'admin' ($admin_email)   password: $(env_get LLDAP_ADMIN_PASSWORD)   <- also in .env as LLDAP_ADMIN_PASSWORD"
+  cfg_step
+  ok "Created .env with new random secrets (mode 600)"
+  info "First admin: user ${BD}admin${R} ($admin_email), password ${BD}$(env_get LLDAP_ADMIN_PASSWORD)${R}"
+  note "also in .env as LLDAP_ADMIN_PASSWORD"
   CREATED_ENV=1
 }
 
@@ -277,17 +329,18 @@ upgrade_env() {
   [ "$CREATED_ENV" = 0 ] || return 0
   mode=$(env_get AUTH_MODE)
   if [ "$mode" = local ] || [ -z "$(env_get LLDAP_JWT_SECRET)" ]; then
-    [ -e .migrate-pending ] || echo "This install used the app's own password login, which no longer exists. Sign-in is the gateway now (Tinyauth + LLDAP)."
+    cfg_step
+    [ -e .migrate-pending ] || warn "This install used the app's own password login, which no longer exists. Sign-in is the gateway now (Tinyauth + LLDAP)."
     : > .migrate-pending
     d=${DOMAIN_ARG:-$(env_get DOMAIN)}; d=${d:-lan.internal}
     p=${HTTPS_PORT_ARG:-5904}
     ensure_sso_env "$d" "$p"
-    echo "  Your people are not in the new user directory yet: run ./run.sh migrate (after ./run.sh up) to copy them (without passwords)."
-    [ "$NEW_LLDAP_ADMIN" = 0 ] || echo "  LDAP admin:  user 'admin'   password: $(env_get LLDAP_ADMIN_PASSWORD)   <- also in .env as LLDAP_ADMIN_PASSWORD"
+    hint "Your people are not in the new user directory yet: run ./run.sh migrate (after ./run.sh up) to copy them (without passwords)"
+    [ "$NEW_LLDAP_ADMIN" = 0 ] || { info "LDAP admin: user ${BD}admin${R}, password ${BD}$(env_get LLDAP_ADMIN_PASSWORD)${R}"; note "also in .env as LLDAP_ADMIN_PASSWORD"; }
   elif [ -n "$DOMAIN_ARG$HTTPS_PORT_ARG" ]; then
     ensure_sso_env "${DOMAIN_ARG:-$(env_get DOMAIN)}" "${HTTPS_PORT_ARG:-$(env_get HTTPS_PORT)}"
   fi
-  envdel AUTH_MODE COMPOSE_PROFILES JWT_SECRET JWT_EXPIRE_MINUTES COOKIE_SECURE BOOTSTRAP_ADMIN_PASSWORD PUBLIC_BASE_URL
+  envdel AUTH_MODE COMPOSE_PROFILES JWT_SECRET JWT_EXPIRE_MINUTES COOKIE_SECURE BOOTSTRAP_ADMIN_PASSWORD PUBLIC_BASE_URL LOGOUT_URL
   [ "$PUBLISHED" = 0 ] || envdel PAPERGRADER_REGISTRY PAPERGRADER_TAG
 }
 upgrade_env
@@ -344,7 +397,7 @@ render_domains() {
     for item in $list; do
       e=${item%%:*}; s=$(slug "$e")
       printf '\n%s {\n\timport /etc/caddy/tls/%s/tls.caddy\n\n\timport paper_grader tinyauth-%s\n}\n' "$e" "$e" "$s"
-      printf '\nauth.%s {\n\timport /etc/caddy/tls/%s/tls.caddy\n\n\treverse_proxy tinyauth-%s:3000\n}\n' "$e" "$e" "$s"
+      printf '\nauth.%s {\n\timport /etc/caddy/tls/%s/tls.caddy\n\n\timport login_assets\n\n\thandle {\n\t\treverse_proxy tinyauth-%s:3000\n\t}\n}\n' "$e" "$e" "$s"
     done
   } > "$caddy"
   if [ -z "$list" ]; then rm -f "$yml"; return 0; fi
@@ -362,6 +415,7 @@ render_domains() {
       TINYAUTH_APPURL: https://auth.$e$(port_suffix "$ep")
       TINYAUTH_AUTH_SECURECOOKIE: "true"
       TINYAUTH_UI_TITLE: \${LOGIN_TITLE:-Paper Grader}
+      TINYAUTH_UI_BACKGROUNDIMAGE: \${LOGIN_BACKGROUND:-/background.webp}
       TINYAUTH_UI_FORGOTPASSWORDMESSAGE: \${LOGIN_FORGOT_MESSAGE:-Ask the administrator to reset your password.}
       TINYAUTH_AUTH_USERS: \${TINYAUTH_USERS:-}
       TINYAUTH_OAUTH_PROVIDERS_GOOGLE_CLIENTID: \${GOOGLE_CLIENT_ID:-}
@@ -390,13 +444,12 @@ YML
 }
 
 # PUBLIC_PORT: people reach the base domain on a port other than HTTPS_PORT (a proxy in front of the gateway). The URLs that go to browsers
-# (Log out, the LLDAP link, the portal Tinyauth redirects to) must then use it. Only rewritten while PUBLIC_PORT is set.
+# (the LLDAP link, the portal Tinyauth redirects to) must then use it. Only rewritten while PUBLIC_PORT is set.
 if [ -n "$(env_get PUBLIC_PORT)" ]; then
   pp=$(env_get PUBLIC_PORT); d=$(env_get DOMAIN)
   case "$pp" in *[!0-9]*) die "PUBLIC_PORT in .env must be a port number (found '$pp')" ;; esac
   sfx=$(port_suffix "$pp")
   setenv AUTH_URL "https://auth.$d$sfx"
-  setenv LOGOUT_URL "https://auth.$d$sfx/logout"
   setenv LDAP_ADMIN_URL "https://lldap.$d$sfx"
 fi
 
@@ -408,7 +461,7 @@ sync_allowed_hosts() {
   for h in $(cat gateway/sites/.hosts 2>/dev/null || true); do
     case " $want " in
       *" $h "*) kept="$kept $h" ;;
-      *) setenv ALLOWED_HOSTS "$(env_get ALLOWED_HOSTS | tr ',' '\n' | grep -vxF "$h" | paste -sd, -)"; echo "Removed $h from ALLOWED_HOSTS (no longer in EXTRA_DOMAINS)." ;;
+      *) setenv ALLOWED_HOSTS "$(env_get ALLOWED_HOSTS | tr ',' '\n' | grep -vxF "$h" | paste -sd, -)"; cfg_step; info "Removed $h from ALLOWED_HOSTS (no longer in EXTRA_DOMAINS)" ;;
     esac
   done
   for e in $want; do
@@ -421,8 +474,9 @@ sync_allowed_hosts() {
 domains_cmd() {
   cur=$(env_get EXTRA_DOMAINS)
   case "${1:-list}" in
-    list) echo "Base domain:   $(env_get DOMAIN)"
-          if [ -n "$cur" ]; then echo "Extra domains: $cur"; else echo "Extra domains: none   (add one: ./run.sh domains add grader.other.org)"; fi
+    list) step "Domains"
+          ok "Base domain     ${BD}$(env_get DOMAIN)${R}"
+          if [ -n "$cur" ]; then ok "Extra domains   ${BD}$cur${R}"; else info "Extra domains   none (add one: ./run.sh domains add grader.other.org)"; fi
           return 0 ;;
     add) [ -n "${2:-}" ] || die "usage: ./run.sh domains add NAME[:port]"
          new=$(normalize_extra_domains "${cur:+$cur,}$2") ;;
@@ -434,12 +488,18 @@ domains_cmd() {
     *) die "usage: ./run.sh domains [list | add NAME[:port] | remove NAME | set A,B]   (set with nothing removes them all)" ;;
   esac
   setenv EXTRA_DOMAINS "$(printf '%s' "$new" | tr ' ' ',')"
-  echo "EXTRA_DOMAINS is now: ${new:-none}"
+  step "Domains"
+  ok "Extra domains are now: ${BD}${new:-none}${R}"
   sync_allowed_hosts
   render_domains
   do_down && do_up
 }
 
+# LOGIN_BACKGROUND is a web address, not a file path: "./backgrounds/x.webp" would be read relative to the login page. Make it absolute.
+case "$(env_get LOGIN_BACKGROUND)" in
+  ./*) cfg_step; info "LOGIN_BACKGROUND: made absolute ($(env_get LOGIN_BACKGROUND) -> $(env_get LOGIN_BACKGROUND | sed 's|^\.||'))"
+       setenv LOGIN_BACKGROUND "$(env_get LOGIN_BACKGROUND | sed 's|^\.||')" ;;
+esac
 sync_allowed_hosts
 render_domains
 
@@ -448,17 +508,22 @@ render_domains
 # (papergrader_<service>_1). Those must be gone BEFORE anything is started: an old database container and a new one must never run on the
 # same data volume, and an old gateway would still hold the published port. They are stopped gracefully (the database gets time to flush)
 # and removed; volumes, and so all data, are untouched.
+retire_legacy_stop() { for c in $LEGACY; do podman stop -t 30 "$c" || true; done; }
+retire_legacy_rm() {
+  for c in $LEGACY; do podman rm -f "$c" || return 1; done
+  podman pod rm -f pod_papergrader || true  # the old stack's pod; the new one is made by `up`
+}
 retire_legacy_containers() {
-  found=""
+  LEGACY=""
   for svc in caddy proxy web worker api claude tinyauth lldap lldap-db-init lldap-bootstrap lldap-import db; do
-    podman container exists "papergrader_${svc}_1" 2>/dev/null && found="$found papergrader_${svc}_1"
+    podman container exists "papergrader_${svc}_1" 2>/dev/null && LEGACY="$LEGACY papergrader_${svc}_1"
   done
-  for c in $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep '^papergrader_tinyauth-[0-9][0-9]*_1$' || true); do found="$found $c"; done
-  [ -n "$found" ] || return 0
-  echo "Replacing containers from an earlier version (your data is kept) ..."
-  for c in $found; do podman stop -t 30 "$c" >/dev/null 2>&1 || true; done
-  for c in $found; do podman rm -f "$c" >/dev/null 2>&1 || warn "could not remove $c"; done
-  podman pod rm -f pod_papergrader >/dev/null 2>&1 || true  # the old stack's pod; the new one is made by `up`
+  for c in $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep '^papergrader_tinyauth-[0-9][0-9]*_1$' || true); do LEGACY="$LEGACY $c"; done
+  [ -n "$LEGACY" ] || return 0
+  step "Replacing containers from an earlier version"
+  info "their data is kept; the new containers use the same volumes"
+  task "Stopping the old containers (the database gets 30 s to flush)" retire_legacy_stop
+  task "Removing them" retire_legacy_rm
 }
 
 # Part of ./run.sh migrate: print the existing users as LLDAP bootstrap documents into
@@ -466,54 +531,56 @@ retire_legacy_containers() {
 # the host, from the container's stdout: a container can't write into a bind-mounted host folder under rootless Podman (the api
 # runs as uid 1000, the folder belongs to another uid). Users keep their papers and grades: the app matches them by email on
 # their first sign-in.
+db_up() { compose up -d db && wait_until 60 compose exec -T db pg_isready -U grader; }
+directory_up() { compose up -d lldap && wait_until 90 compose exec -T lldap /app/lldap healthcheck --config-file /data/lldap_config.toml; }
+export_run() { compose run --rm -T --no-deps api python -m app.export_ldap_users > "$EXPORT_TMP"; }
 export_users() {
-  echo "Exporting the app's existing users ..."
   mkdir -p ldap-bootstrap && chmod 755 ldap-bootstrap
-  compose up -d db >/dev/null 2>&1 || { warn "could not start the database to export users"; return 1; }
-  i=0; until compose exec -T db pg_isready -U grader >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -lt 30 ] || { warn "the database is not ready"; return 1; }; sleep 1
-  done
-  out=$(mktemp)
-  if compose run --rm -T --no-deps api python -m app.export_ldap_users > "$out"; then
-    grep '^{' "$out" > ldap-bootstrap/users.jsonl || true  # keep only the JSON lines; an empty file means "nobody to export"
-    chmod 644 ldap-bootstrap/users.jsonl
-    echo "  $(wc -l < ldap-bootstrap/users.jsonl | tr -d ' ') user(s) written to ldap-bootstrap/users.jsonl"
-  else
-    warn "user export failed (an api image older than this run.sh also causes this: git checkout -> ./run.sh up rebuilds, release bundle -> ./run.sh update)"
-    rm -f "$out"
+  task "Database" db_up
+  EXPORT_TMP=$(mktemp)
+  if ! task_try "Exporting the active users" export_run; then
+    rm -f "$EXPORT_TMP"
+    hint "an api image older than this run.sh also causes this: git checkout -> ./run.sh up rebuilds, release bundle -> ./run.sh update"
     return 1
   fi
-  rm -f "$out"
+  grep '^{' "$EXPORT_TMP" > ldap-bootstrap/users.jsonl || true  # keep only the JSON lines; an empty file means "nobody to export"
+  chmod 644 ldap-bootstrap/users.jsonl
+  rm -f "$EXPORT_TMP"
+  info "$(wc -l < ldap-bootstrap/users.jsonl | tr -d ' ') user(s) written to ldap-bootstrap/users.jsonl"
 }
 
 # MANUAL, only ./run.sh migrate: for an install that used the app's own password login. Copies its people (id, email, name, role) into the new user
 # directory (LLDAP) WITHOUT passwords (bcrypt hashes can't be imported), in the group matching their old role. They keep their papers and grades:
 # on first sign-in the app matches them by email. Safe to repeat. After this, give people a password in LLDAP, or let them use Google sign-in.
 migrate_users() {
+  : > "$RUNLOG" 2>/dev/null || true
   retire_legacy_containers
   build_images
+  step "User directory"
   sso_setup  # starts the database and the new user directory, and makes its groups and service account
-  echo "Bringing the database schema up to date ..."
-  compose run --rm -T --no-deps api alembic upgrade head >/dev/null || die "the database upgrade failed; nothing was migrated (./run.sh logs database)"
-  export_users || die "export failed; nothing was imported"
+  step "Moving the people"
+  task "Database schema up to date" compose run --rm -T --no-deps api alembic upgrade head
+  export_users || die "the export failed; nothing was imported"
   if [ -s ldap-bootstrap/users.jsonl ]; then
-    echo "Importing them into the user directory ..."
-    compose_profile migrate run --rm -T --no-deps lldap-import || die "the import failed (output above)"
-    echo
-    echo "Done. Give each person a password in LLDAP (https://lldap.$(env_get DOMAIN)$(port_suffix "$(env_get HTTPS_PORT)"), user 'admin'): Users, the person,"
-    echo "Modify password. Or use Google sign-in (OAUTH_WHITELIST in .env). On their first sign-in they keep their papers and grades."
+    task "Importing them into the user directory" compose_profile migrate run --rm -T --no-deps lldap-import
+    step "Done"
+    ok "They keep their papers and grades (matched by email on their first sign-in)"
+    hint "Give each person a password in LLDAP: https://lldap.$(env_get DOMAIN)$(port_suffix "$(env_get HTTPS_PORT)"), user ${BD}admin${R}, Users, the person, Modify password"
+    note "or let them use Google sign-in (OAUTH_WHITELIST in .env)"
   else
-    echo "No active users to migrate."
+    info "No active users to migrate"
   fi
   rm -f .migrate-pending
 }
-# In a git checkout `up` alone would reuse whatever image was built last time (podman-compose only builds a MISSING image),
-# so new code (and the user export below, which runs inside the api image) would never take effect. Layer caching makes
-# this fast when nothing changed. A release bundle pulls published images instead (./run.sh pullup updates them).
+
 build_images() {
-  [ "$PUBLISHED" = 0 ] || return 0
-  echo "Building images (cached layers are reused; the first time takes a few minutes) ..."
-  compose build || die "image build failed (see the output above)"
+  step "Images"
+  if [ "$PUBLISHED" = 0 ]; then
+    APP_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev); export APP_VERSION  # the footer of the app shows it
+    task "Building from this checkout (cached layers are reused; the first time takes a few minutes)" compose build
+  else
+    task "Pulling the images of $VERSION" compose pull
+  fi
 }
 # sso: SELF-SIGNED certificates, one per domain, made only when that domain has none (an existing certificate is never touched, so a real one
 # you put in place stays). The base domain's lives in gateway/tls/ (wildcard.crt, wildcard.key, tls.caddy; covers <DOMAIN>, auth.<DOMAIN>,
@@ -534,9 +601,10 @@ make_cert_in() { # make_cert_in DIR NAME SANS  (DIR under gateway/tls; "" = the 
   chmod 644 "$dir/wildcard.crt"
   chmod 600 "$dir/wildcard.key"  # Caddy runs as the container's root, which is this user under rootless Podman
   printf 'tls /etc/caddy/tls/%swildcard.crt /etc/caddy/tls/%swildcard.key\n' "${1:+$1/}" "${1:+$1/}" > "$dir/tls.caddy"
-  echo "Wrote a self-signed certificate for $name ($dir/, valid 365 days)."
+  ok "Self-signed certificate for $name (in $dir/, valid 365 days)"; CERTS_MADE=1
 }
 
+CERTS_MADE=""
 make_gateway_cert() {
   d=$(env_get DOMAIN)
   mkdir -p gateway/tls
@@ -556,44 +624,33 @@ make_gateway_cert() {
 # can't be restarted by Podman after a reboot ("dependencies ... are not running: container state improper").
 sso_setup() {
   podman rm -f papergrader-directory-db-init papergrader-directory-bootstrap >/dev/null 2>&1 || true  # leftovers of an interrupted run
-  echo "Preparing the user directory ..."
-  compose up -d db >/dev/null 2>&1 || die "could not start the database"
-  i=0; until compose exec -T db pg_isready -U grader >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -lt 60 ] || die "the database did not become ready"; sleep 1
-  done
-  compose_profile setup run --rm -T --no-deps lldap-db-init || die "creating the lldap database failed (output above)"
-  compose up -d lldap >/dev/null 2>&1 || die "could not start LLDAP"
-  i=0; until compose exec -T lldap /app/lldap healthcheck --config-file /data/lldap_config.toml >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -lt 90 ] || die "LLDAP did not become ready (./run.sh logs lldap)"; sleep 1
-  done
+  task "Database" db_up
+  task "Directory database" compose_profile setup run --rm -T --no-deps lldap-db-init
+  task "Directory service" directory_up
   # The bootstrap logs in as `admin` with LLDAP_ADMIN_PASSWORD from .env. LLDAP reads that password only when it first creates `admin`, so if
   # LLDAP now answers 401 the admin password has been changed since: the directory has been set up and is in use, and there is nothing
   # for the bootstrap to do (it would just die with "jq: parse error: Invalid numeric literal"). Skip it.
   code=$(compose exec -T lldap sh -c 'curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{\"username\":\"admin\",\"password\":\"$LLDAP_LDAP_USER_PASS\"}" http://localhost:17170/auth/simple/login' 2>/dev/null || true)
   if [ "$code" = 401 ]; then
-    echo "The LLDAP admin password has been changed from .env: the user directory is already set up, skipping its bootstrap."
+    info "Directory accounts and groups: already set up (the admin password was changed from .env), skipped"
     return 0
   fi
-  log=$(mktemp)
-  if ! compose_profile setup run --rm -T --no-deps lldap-bootstrap > "$log" 2>&1; then
-    tail -n 25 "$log" >&2
-    rm -f "$log"
-    die "the LLDAP bootstrap failed (output above)"
-  fi
-  rm -f "$log"
+  task "Directory accounts and groups" compose_profile setup run --rm -T --no-deps lldap-bootstrap
 }
 
 # Stop and remove the containers (volumes and data are kept). The one-shot containers and the sign-in services of domains that are no longer
 # in EXTRA_DOMAINS are not in the compose files any more, so they are removed here by name, only when they actually exist.
 do_down() {
   retire_legacy_containers
+  step "Stopping"
   for c in papergrader-directory-db-init papergrader-directory-bootstrap papergrader-directory-import \
            $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep '^papergrader-sso-' || true); do
     if podman container exists "$c" 2>/dev/null; then
       podman rm -f "$c" >/dev/null 2>&1 || warn "could not remove $c"
     fi
   done
-  compose down
+  task "Stopping and removing the containers" compose down
+  info "your data is kept in the volumes"
 }
 
 # MANUAL: put a new Caddyfile into the RUNNING gateway container and reload Caddy (no downtime, no rebuild). This is for a server that
@@ -604,30 +661,32 @@ caddy_update() {
   conf=/etc/caddy/Caddyfile
   compose exec -T caddy true >/dev/null 2>&1 || die "the gateway is not running (./run.sh status). Start the stack first: ./run.sh up"
   case "${1:-}" in
-    --show) compose exec -T caddy cat "$conf"; return ;;
+    --show) compose exec -T caddy cat "$conf" >&3; return ;;
     --revert)
       compose exec -T caddy sh -c "test -f $conf.bak" || die "there is no previous Caddyfile to go back to"
       compose exec -T caddy sh -c "cp $conf.bak $conf"
       compose exec -T caddy caddy reload --config "$conf" --adapter caddyfile || die "reloading the previous Caddyfile failed (see above)"
-      echo "Reverted to the previous Caddyfile."; return ;;
-    ""|-h|--help) echo "usage: ./run.sh caddy FILE | --show | --revert"; return ;;
+      ok "Reverted to the previous Caddyfile"; return ;;
+    ""|-h|--help) echo "usage: ./run.sh caddy FILE | --show | --revert" >&3; return ;;
   esac
   [ -s "$1" ] || die "'$1' does not exist or is empty"
-  echo "Uploading $1 ..."
+  step "New Caddyfile"
+  info "Uploading $1"
   compose exec -T caddy sh -c 'cat > /tmp/Caddyfile.new' < "$1" || die "could not copy the file into the container"
-  echo "Validating inside the container ..."
+  info "Validating inside the container"
   if ! cout=$(compose exec -T caddy caddy validate --config /tmp/Caddyfile.new --adapter caddyfile 2>&1); then
     printf '%s\n' "$cout" | grep -v '^{"level":"info"' || true   # Caddy's info lines are noise; its error line is JSON too, so keep it
     die "the new Caddyfile is not valid; nothing was changed"
   fi
   printf '%s\n' "$cout" | grep -v '^{"level":"info"' || true
-  echo "Installing and reloading ..."
+  info "Installing and reloading"
   compose exec -T caddy sh -c "cp $conf $conf.bak && cp /tmp/Caddyfile.new $conf"
   if ! compose exec -T caddy caddy reload --config "$conf" --adapter caddyfile; then
     compose exec -T caddy sh -c "cp $conf.bak $conf"
     die "reload failed; the previous Caddyfile was restored"
   fi
-  echo "Done. Caddy runs the new Caddyfile until the container is recreated (./run.sh up / pullup). Undo with: ./run.sh caddy --revert"
+  ok "Caddy runs the new Caddyfile until the container is recreated (./run.sh up or update)"
+  note "undo with: ./run.sh caddy --revert"
 }
 
 # The Claude login lives in the claude container's home (volume papergrader_claude-home), so it survives restarts, recreates and updates.
@@ -637,54 +696,85 @@ claude_cli() { # claude_cli ONE-OFF-NAME ARGS...: run the Claude CLI in a one-of
   compose run --rm --name "$n" "$@"
 }
 do_claude() {
-  [ "$PUBLISHED" = 1 ] || compose build claude || die "could not build the claude image"
+  [ "$PUBLISHED" = 1 ] || task "Building the claude image" compose build claude
   case "$1" in
     claude-login)
-      echo
-      echo "Follow the prompts: open the printed URL in your browser, sign in, and paste the code back here."
+      step "Claude login"
+      info "Follow the prompts: open the printed URL in your browser, sign in, and paste the code back here"
       echo
       claude_cli papergrader-claude-login claude claude auth login
       echo
       claude_cli papergrader-claude-login claude claude auth status --text
       echo
-      echo "Done. The login is stored in the 'papergrader_claude-home' volume and survives restarts and updates." ;;
+      ok "The login is stored in the 'papergrader_claude-home' volume and survives restarts and updates" ;;
     claude-status) claude_cli papergrader-claude-status claude claude auth status --text ;;
     claude-logout) claude_cli papergrader-claude-logout claude claude auth logout ;;
     claude-token)
-      echo "This prints a long-lived token. Put it in .env as CLAUDE_CODE_OAUTH_TOKEN=..., then:  ./run.sh restart"
+      step "Claude token"
+      info "This prints a long-lived token. Put it in .env as CLAUDE_CODE_OAUTH_TOKEN=..., then run ./run.sh restart"
       echo
       claude_cli papergrader-claude-login claude claude setup-token ;;
   esac
 }
 
+# The containers of this project, one line each: green when running (and healthy), yellow while starting or waiting for another, red when stopped.
+show_containers() {
+  podman ps -a --filter name=papergrader --format '{{.Names}}|{{.Status}}' 2>/dev/null | sort | while IFS='|' read -r n st; do
+    case "$st" in
+      *unhealthy*|Exited*|Stopped*|Dead*) col=$RD ;;
+      Created*|*starting*|*Paused*) col=$YL ;;
+      *) col=$GN ;;
+    esac
+    printf '  %s%s%s %-34s %s%s%s\n' "$col" "$S_UP" "$R" "$n" "$DM" "$st" "$R"
+  done
+}
+# Succeeds once no container is still starting or waiting for the ones it depends on.
+wait_ready() {
+  n=$1; i=0
+  while [ "$i" -lt "$n" ]; do
+    pending=$(podman ps -a --filter name=papergrader --format '{{.Status}}' 2>/dev/null | grep -cE '^(Created|.*starting)' || true)
+    [ "$pending" = 0 ] && return 0
+    i=$((i+2)); sleep 2
+  done
+  return 1
+}
+
 do_up() {
+  : > "$RUNLOG" 2>/dev/null || true
   check_update
   retire_legacy_containers
   build_images
-  mkdir -p gateway/tls  # bind-mount source must exist
+  step "Certificates"
+  mkdir -p gateway/tls backgrounds  # bind-mount sources must exist
+  CERTS_MADE=""
   make_gateway_cert
+  [ -n "$CERTS_MADE" ] || ok "Certificates are in place (gateway/tls/)"
+  step "User directory"
   sso_setup
-  compose up -d --force-recreate
-  echo
+  step "Starting"
+  task "Creating and starting the containers" compose up -d --force-recreate
+  task_try "Waiting for everything to come up" wait_ready 150 || warn "some containers are still starting; check ./run.sh status in a minute"
+  show_containers
   d=$(env_get DOMAIN); p=$(env_get PUBLIC_PORT); [ -n "$p" ] || p=$(env_get HTTPS_PORT)
-  echo "Running. Open  https://$d$(port_suffix "$p")   (self-signed certificate: the browser warns once for each of $d, auth.$d and lldap.$d;"
-  echo "accept it on auth.$d too, because signing in redirects there)"
-  echo "On every machine that browses to it, /etc/hosts needs:  <this machine's IP>  $d auth.$d lldap.$d"
+  step "Ready"
+  ok "Open ${BD}https://$d$(port_suffix "$p")${R}"
+  note "self-signed certificate: accept the browser warning once for each of $d, auth.$d and lldap.$d"
+  info "Hosts file on every machine that browses to it: <this machine's IP>  $d auth.$d lldap.$d"
   for item in $(normalize_extra_domains "$(env_get EXTRA_DOMAINS)"); do
     e=${item%%:*}; ep=${item#*:}; [ "$ep" != "$item" ] || ep=$p
-    echo "Also served at https://$e$(port_suffix "$ep") (own sign-in portal auth.$e; sessions are per domain); /etc/hosts:  <this machine's IP>  $e auth.$e"
+    info "Also served at ${BD}https://$e$(port_suffix "$ep")${R} (own sign-in portal; sessions are per domain), hosts file: <this machine's IP>  $e auth.$e"
   done
-  echo "People are managed in LLDAP at https://lldap.$d$(port_suffix "$p") (user 'admin', password LLDAP_ADMIN_PASSWORD in .env);"
+  info "Sign in as ${BD}admin${R}; the password is LLDAP_ADMIN_PASSWORD in .env"
   ag=$(env_get LDAP_ADMIN_GROUP); tg=$(env_get LDAP_TA_GROUP)
-  echo "put them in the group ${ag:-papergrader_admins} (admins) or ${tg:-papergrader_tas} (TAs) to give them access."
-  echo "Claude must be signed in once:  ./run.sh claude-login"
+  info "People are managed at https://lldap.$d$(port_suffix "$p"): put them in ${ag:-papergrader_admins} (admins) or ${tg:-papergrader_tas} (TAs)"
+  hint "Claude must be signed in once:  ./run.sh claude-login"
   pending_notice
 }
 pending_notice() {
   [ ! -e .migrate-pending ] || {
-    echo
-    echo "NOTE: this install used the old password login and its people are not in the new user directory yet."
-    echo "      Run ./run.sh migrate once to copy them (no passwords; they keep their papers and grades)."
+    step "Action needed"
+    warn "This install used the old password login and its people are not in the new user directory yet."
+    note "Run ./run.sh migrate once to copy them (no passwords; they keep their papers and grades)."
   }
 }
 
@@ -695,13 +785,15 @@ case "$CMD" in
   migrate) migrate_users ;;
   domains) domains_cmd "$@" ;;
   compose) [ $# -gt 0 ] || die "usage: ./run.sh compose <podman-compose arguments>, e.g. ./run.sh compose exec -T db pg_dump -U grader grader"
-           compose "$@" ;;
+           compose "$@" >&3 ;;
   caddy) caddy_update "$@" ;;
-  status) compose ps; pending_notice ;;
+  status) step "Containers"; show_containers; pending_notice ;;
   logs) # shellcheck disable=SC2086
-        compose logs -f --tail 200 $REST ;;
+        compose logs -f --tail 200 $REST >&3 ;;
   claude-*) do_claude "$CMD" ;;
   dev) # only rebuild is left here: the others ran above
-       compose build api worker web claude || die "image build failed (see the output above)"
-       compose up -d --force-recreate --no-deps api worker web claude ;;
+       step "Rebuilding api, worker, web and claude"
+       task "Building the images" compose build api worker web claude
+       task "Recreating those containers" compose up -d --force-recreate --no-deps api worker web claude
+       ok "Done (the gateway was not touched: use ./run.sh restart after changing domains or the Caddyfile)" ;;
 esac

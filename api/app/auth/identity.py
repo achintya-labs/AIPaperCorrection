@@ -50,13 +50,32 @@ def _ask_tinyauth(base: str, cookie: str) -> Identity | None:
     return Identity(email=email, name=str(auth.get("name") or "").strip())
 
 
+def _host_of(request: Request) -> str:
+    return request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+
+
+def logout(request: Request) -> list[str]:
+    """End the visitor's Tinyauth session (POST /api/user/logout with their cookie). Returns Tinyauth's Set-Cookie headers, which clear the
+    cookie in the browser, for the caller to pass on. Nobody is signed in afterwards, here or at Tinyauth."""
+    cookie = request.headers.get("cookie", "")
+    if not cookie:
+        return []
+    base = _instance_for(_host_of(request))
+    try:
+        r = httpx.post(f"{base}/api/user/logout", headers={"Cookie": cookie}, timeout=5.0)
+        r.raise_for_status()
+    except httpx.HTTPError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The sign-in service is unavailable") from e
+    _cache.pop(hashlib.sha256(f"{base}\0{cookie}".encode()).hexdigest(), None)
+    return r.headers.get_list("set-cookie")
+
+
 def get_identity(request: Request) -> Identity:
     """FastAPI dependency (tests override it). 401 when not signed in, 503 when Tinyauth can't be reached."""
     cookie = request.headers.get("cookie", "")
     if not cookie:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    base = _instance_for(host)
+    base = _instance_for(_host_of(request))
     key = hashlib.sha256(f"{base}\0{cookie}".encode()).hexdigest()
     now = time.monotonic()
     hit = _cache.get(key)
