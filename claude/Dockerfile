@@ -1,6 +1,6 @@
 # The only container that has the Claude CLI, and the only one that holds the Claude login.
 # Build context is the repo root (it needs api/app for the runner).
-FROM docker.io/library/python:3.12-slim
+FROM docker.io/library/python:3.15-slim
 RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
