@@ -2,26 +2,9 @@
 # Paper Grader: the one script that installs, runs and updates it. Podman + podman-compose only (installed for you if missing).
 # Run it from the folder it lives in. Everything it needs is stored in .env there.
 #
-#   ./run.sh up                start (or recreate) everything; the first run creates .env with fresh random secrets
-#   ./run.sh down              stop and remove the containers (your data is kept)
-#   ./run.sh restart           down, then up
-#   ./run.sh status            show the containers
-#   ./run.sh logs [service]    follow the logs (api, worker, web, claude, gateway, sso, directory, database)
-#   ./run.sh update [VERSION]  install the newest release (or a given one), then restart. A release's run.sh and its images always
-#                              match: update downloads both. --check only says whether a newer release exists.
-#   ./run.sh claude-login      sign Claude in, once (also: claude-status, claude-logout, claude-token)
-#   ./run.sh domains [list | add D | remove D | set A,B]   serve the app on more, unrelated domains (D may end in :port)
-#   ./run.sh migrate           ONLY for installs that used the old password login: copy their users into the new user directory
-#   ./run.sh caddy FILE        put a new Caddyfile into the running gateway and reload it (--show prints the live one, --revert undoes)
-#   ./run.sh compose ARGS...   run podman-compose for this project (exec, ps, build ...), e.g. ./run.sh compose exec -T db pg_dump -U grader grader
-#   ./run.sh version
-#   ./run.sh dev setup|test|test-api|test-web|test-pg|test-claude|lint|rebuild    developers, in a git checkout only
+#   ./run.sh --help            every command and option, laid out for the terminal (./run.sh help COMMAND for one)
 #
-# First run (every option is optional and is stored in .env, so later runs need none of them):
-#   ./run.sh up --domain lan.internal --admin-email me@example.edu
-#   --domain D          base domain: the app is at D itself, the sign-in portal at auth.D, user management at lldap.D
-#   --https-port P      the one published HTTPS port (default 5904; rootless podman can't bind below 1024)
-#   --admin-email E     the first admin's email
+# First run: ./run.sh up --domain lan.internal --admin-email me@example.edu   (every option is optional and stored in .env)
 #
 # Sign-in is a gateway (Caddy + Coraza WAF + Tinyauth, people stored in LLDAP on Postgres): the only thing published on the network
 # is https://<DOMAIN>:<HTTPS_PORT>. Who may enter, and as what, comes from LLDAP groups. There is no password login in the app itself.
@@ -67,6 +50,125 @@ die() { printf '\n%s%s %s%s\n' "$RD$BD" "$S_BAD" "$*" "$R" >&2; exit 1; }
 CFG_SHOWN=""
 cfg_step() { [ -n "$CFG_SHOWN" ] || { step "Configuration"; CFG_SHOWN=1; }; }
 
+# ---------------------------------------------------------------- help
+# ./run.sh --help, help [command], <command> --help. Pure POSIX sh, no library: run.sh has to work on a bare host and ships alone in release
+# bundles. The width follows the terminal (60-100 columns, 80 when piped); descriptions wrap at words and hang under their own column.
+help_width() {
+  w=${COLUMNS:-}
+  [ -n "$w" ] || { [ -t 1 ] && w=$(tput cols 2>/dev/null) || w=80; }
+  case "$w" in ""|*[!0-9]*) w=80 ;; esac
+  [ "$w" -ge 60 ] || w=60
+  [ "$w" -le 100 ] || w=100
+  echo "$w"
+}
+# hh TITLE: a section heading. hrow NAME ARGS DESC: "  name args    description", the description wrapped under its column.
+# hp TEXT: a wrapped paragraph. hx CMD: an example line.
+hh() { printf '\n%s%s%s\n' "$BD" "$1" "$R"; }
+hrow() {
+  _lw=26; _w=$(help_width)
+  _used=$(( ${#1} + ${#2} )); [ -z "$2" ] || _used=$((_used + 1))
+  printf '  %s%s%s' "$CY" "$1" "$R"; [ -z "$2" ] || printf ' %s%s%s' "$DM" "$2" "$R"
+  if [ "$_used" -ge "$_lw" ]; then printf '\n'; _pad=0; else _pad=$(( _lw - _used )); fi  # too long for the column: description on the next line
+  _first=1
+  printf '%s\n' "$3" | fold -s -w $(( _w - _lw - 4 )) | sed 's/ *$//' | while IFS= read -r _l; do
+    if [ -n "$_first" ] && [ "$_pad" -gt 0 ]; then printf '%*s%s\n' "$_pad" "" "$_l"
+    else printf '%*s%s\n' $(( _lw + 2 )) "" "$_l"; fi
+    _first=""
+  done
+}
+hp() { printf '%s\n' "$1" | fold -s -w $(( $(help_width) - 4 )) | sed 's/^/  /;s/ *$//'; }
+hx() { printf '  %s$%s %s\n' "$DM" "$R" "$1"; }
+
+# Lines without a bar are group headings; the others are name|args|description, in the order shown. Keep in step with the command list below.
+help_commands() {
+  cat <<'LIST'
+Run
+up|[options]|Start or recreate everything. The first run creates .env with fresh random secrets.
+down||Stop and remove the containers. Your data is kept.
+restart||Down, then up.
+status||Show the containers.
+logs|[service]|Follow the logs: api, worker, web, claude, gateway, sso, directory or database.
+Maintain
+update|[--check] [VERSION]|Install the newest release (or the given one) and restart. --check only says whether a newer one exists.
+domains|[subcommand]|Serve the app on more, unrelated domains: list, add D, remove D or set A,B (D may end in :port).
+caddy|FILE|Put a new Caddyfile into the running gateway and reload it (--show prints the live one, --revert undoes).
+compose|ARGS...|Run podman-compose for this project (exec, ps, build ...).
+migrate||Only for installs that used the old password login: copy their users into the new user directory.
+Claude
+claude-login||Sign Claude in, once.
+claude-status||Show whether Claude is signed in.
+claude-logout||Sign Claude out.
+claude-token||Print the token Claude uses.
+Developers, in a git checkout only
+dev|subcommand|Set up, test, lint or rebuild: setup, test, test-api, test-web, test-pg, test-claude, lint, rebuild.
+Other
+version||Print the version.
+help|[command]|This screen, or the details of one command.
+LIST
+}
+
+# show_help [command]: the overview, or one command's usage, description and an example.
+show_help() {
+  topic=${1:-}
+  if [ -n "$topic" ]; then
+    _x=""
+    case "$topic" in
+      up) _u="up [--domain D] [--https-port P] [--admin-email E]"
+          _d="Builds or pulls the images, creates the certificates and the user directory, then starts everything. Run it again after changing .env. Re-running never overwrites an existing .env or certificate."
+          _x="up --domain lan.internal --admin-email me@example.edu" ;;
+      down) _u="down"; _d="Stops and removes the containers. The database and uploads are volumes and stay." ;;
+      restart) _u="restart"; _d="Down, then up. Needed after changing domains or the Caddyfile." ;;
+      status) _u="status"; _d="Shows every container and whether it is healthy." ;;
+      logs) _u="logs [service]"; _d="Follows the last 200 lines of the logs. Services: api, worker, web, claude, gateway, sso, directory, database. With none, all of them."
+            _x="logs worker" ;;
+      update) _u="update [--check] [VERSION]"
+              _d="Release bundles only. Downloads the newest release (or VERSION) with its run.sh and images, which always match, then restarts. --check only says whether a newer release exists."
+              _x="update --check" ;;
+      domains) _u="domains [list | add NAME[:port] | remove NAME | set A,B]"
+               _d="Extra domains get their own certificate and sign-in portal; sessions are per domain. NAME may end in :port. Each change restarts the stack. set with nothing removes them all."
+               _x="domains add grader.other.org" ;;
+      caddy) _u="caddy FILE | --show | --revert"; _d="Replaces the running gateway's Caddyfile and reloads it without a restart. --show prints the live one, --revert goes back to the previous one." ;;
+      compose) _u="compose ARGS..."; _d="Runs podman-compose with this project's files. Its output stays on stdout, so it can be redirected."
+               _x="compose exec -T db pg_dump -U grader grader > backup.sql" ;;
+      migrate) _u="migrate"; _d="Only for installs that used the old password login. Copies their users (no passwords) into the new user directory; they keep their papers and grades." ;;
+      claude-login|claude-status|claude-logout|claude-token) _u="$topic"
+              _d="Manages the Claude account the grader uses. Sign in once with claude-login; claude-status checks it, claude-logout signs out, claude-token prints the token." ;;
+      dev) _u="dev setup | test | test-api | test-web | test-pg | test-claude | lint | rebuild"
+           _d="Developer tools, in a git checkout only. test runs everything; rebuild rebuilds and recreates api, worker, web and claude without touching the gateway."
+           _x="dev test-api" ;;
+      version) _u="version"; _d="Prints the version this run.sh belongs to." ;;
+      help) _u="help [command]"; _d="Shows the overview, or the details of one command." ;;
+      *) die "no help for '$topic' (see ./run.sh --help)" ;;
+    esac
+    banner
+    hh "USAGE"; printf '  %s./run.sh %s%s\n' "$CY" "$_u" "$R"
+    hh "ABOUT"; hp "$_d"
+    [ -z "$_x" ] || { hh "EXAMPLE"; hx "./run.sh $_x"; }
+    echo
+    return 0
+  fi
+  banner
+  hp "Install, run and update Paper Grader (podman + podman-compose)."
+  hh "USAGE"; printf '  %s./run.sh%s [options] [command]   %s(no command means up)%s\n' "$CY" "$R" "$DM" "$R"
+  help_commands | while IFS='|' read -r a b c; do
+    if [ -z "$b$c" ]; then hh "$(printf '%s' "$a" | tr '[:lower:]' '[:upper:]')"; else hrow "$a" "$b" "$c"; fi
+  done
+  hh "FIRST-RUN OPTIONS"
+  hp "Stored in .env, so later runs need none of them."
+  hrow "--domain" "D" "Base domain: the app is at D, the sign-in portal at auth.D, user management at lldap.D."
+  hrow "--https-port" "P" "The one published HTTPS port (default 5904; rootless podman can't bind below 1024)."
+  hrow "--admin-email" "E" "The first admin's email."
+  hrow "-h, --help" "" "This screen. Also: help COMMAND."
+  hh "EXAMPLES"
+  hx "./run.sh up --domain lan.internal"
+  hx "./run.sh logs worker"
+  hx "./run.sh domains add grader.other.org"
+  hx "./run.sh update --check"
+  hh "MORE"
+  hp "Sign-in is a gateway (Caddy + Coraza WAF + Tinyauth, people stored in LLDAP on Postgres). Only https://DOMAIN:HTTPS_PORT is published. Who may enter, and as what, comes from LLDAP groups. Details: docs/how-it-runs.md"
+  echo
+}
+
 # task_try LABEL CMD...: run CMD quietly (its output goes to .run.log) and show one line for it. Returns 1 if it failed, after showing the end
 # of its output. task is the same but stops run.sh on failure. wait_until SECONDS CMD...: retry CMD once a second.
 task_try() {
@@ -108,7 +210,7 @@ while [ $# -gt 0 ]; do
     --domain) [ $# -ge 2 ] || die "--domain needs a value"; DOMAIN_ARG=$2; shift 2 ;;
     --extra-domains) die "--extra-domains is now a command: ./run.sh domains set A,B   (or: domains add D, domains remove D, domains list)" ;;
     --auth-mode|--host) die "$1 is gone: the app's own password login (AUTH_MODE=local) was removed. Sign-in is the gateway now. If this install used passwords, run ./run.sh migrate once." ;;
-    -h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) show_help "$CMD"; exit 0 ;;
     -*) if [ -n "$CMD" ]; then REST="$REST $1"; shift   # a flag that belongs to the command (update --check)
         else die "unknown option $1 (see ./run.sh --help)"; fi ;;
     *) if [ -z "$CMD" ]; then
@@ -126,7 +228,11 @@ case "$CMD" in
   env) die "'env' was removed: ./run.sh status shows the containers, and the settings are in .env" ;;
   *) die "unknown command '$CMD' (see ./run.sh --help)" ;;
 esac
-[ "$CMD" != help ] || exec "$0" --help
+case "$CMD:${1:-}" in compose:-h|compose:--help|caddy:-h|caddy:--help|dev:-h|dev:--help|domains:-h|domains:--help) show_help "$CMD"; exit 0 ;; esac
+if [ "$CMD" = help ]; then
+  # shellcheck disable=SC2086
+  set -- $REST; show_help "${1:-}"; exit 0
+fi
 if [ "$CMD" = version ]; then echo "Paper Grader $VERSION"; exit 0; fi
 # compose and logs print someone else's output on stdout (a pg_dump, say, redirected to a file): run.sh's own messages go to stderr then.
 case "$CMD" in compose|logs) exec 3>&1 1>&2 ;; caddy) [ "${1:-}" != --show ] || exec 3>&1 1>&2 ;; esac
