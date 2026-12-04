@@ -1,57 +1,30 @@
-"""AUTH_MODE=sso: the gateway sends Remote-Email, LDAP decides who is enrolled and as what."""
+"""Sign-in: Tinyauth says who (faked here by an X-Test-Email header), LDAP decides who is enrolled and as what."""
 
 import ldap3
 import pytest
 
-from app.auth.directory import DirectoryError, DirUser, LdapDirectory, get_directory
+from app.auth.directory import DirectoryError, DirUser, LdapDirectory
 from app.config import Settings, get_settings
-from app.main import app
 from app.models import Role, User
-from tests.test_auth import TestSession, client, login  # noqa: F401  (fixture reuse)
+from tests.support import TestSession, client, directory  # noqa: F401  (fixtures)
 from tests.test_exams_scoping import make_exam
 from tests.test_import import make_pdf, storage, upload  # noqa: F401  (fixture reuse)
 
 
-class FakeDirectory:
-    def __init__(self):
-        self.users: dict[str, DirUser] = {}
-        self.down = False
-
-    def add(self, email, role, name="", uid=None):
-        self.users[email.lower()] = DirUser(uid or email.split("@")[0], email.lower(), name, role)
-
-    def find(self, email):
-        if self.down:
-            raise DirectoryError("down")
-        return self.users.get(email.lower())
-
-    def members(self):
-        if self.down:
-            raise DirectoryError("down")
-        return [u for u in self.users.values() if u.role is not None]
-
-
 @pytest.fixture()
-def sso(client, monkeypatch):
-    """The usual two users exist (as before the migration); then switch to SSO with a fake directory."""
-    d = FakeDirectory()
-    d.add("admin@x.io", Role.admin, "Admin One")
-    d.add("ta@x.io", Role.ta, "Tia")
-    monkeypatch.setattr(get_settings(), "auth_mode", "sso")
-    app.dependency_overrides[get_directory] = lambda: d
-    client.cookies.clear()
-    yield client, d
-    app.dependency_overrides.pop(get_directory, None)
+def sso(client, directory):
+    """The usual two users exist (admin@x.io, ta@x.io) in the cache and in the fake directory."""
+    return client, directory
 
 
 def as_(client, email, **kw):
-    return {"Remote-Email": email, **kw}
+    return {"X-Test-Email": email, **kw}
 
 
 def test_no_header_is_unauthenticated(sso):
     client, _ = sso
     assert client.get("/auth/me").status_code == 401
-    assert client.get("/auth/me", headers={"Remote-Email": "  "}).status_code == 401
+    assert client.get("/auth/me", headers={"X-Test-Email": "  "}).status_code == 401
 
 
 def test_existing_user_keeps_their_id_and_is_linked(sso):
@@ -73,15 +46,15 @@ def test_new_directory_user_is_created_as_cache_row(sso):
     assert a["id"] == b["id"] and a["role"] == "ta" and a["name"] == "Newbie"
     with TestSession() as s:
         u = s.get(User, a["id"])
-        assert u.password_hash == "" and u.active and u.ldap_uid == "new"
+        assert u.active and u.ldap_uid == "new"
 
 
-def test_remote_name_is_used_only_when_ldap_has_no_name(sso):
+def test_signin_name_is_used_only_when_ldap_has_no_name(sso):
     client, d = sso
     d.add("nn@x.io", Role.ta, "")
-    assert client.get("/auth/me", headers=as_(client, "nn@x.io", **{"Remote-Name": "From Gateway"})).json()["name"] == "From Gateway"
+    assert client.get("/auth/me", headers=as_(client, "nn@x.io", **{"X-Test-Name": "From Gateway"})).json()["name"] == "From Gateway"
     d.add("nn@x.io", Role.ta, "Directory Name")
-    assert client.get("/auth/me", headers=as_(client, "nn@x.io", **{"Remote-Name": "Other"})).json()["name"] == "Directory Name"
+    assert client.get("/auth/me", headers=as_(client, "nn@x.io", **{"X-Test-Name": "Other"})).json()["name"] == "Directory Name"
 
 
 def test_role_follows_the_directory(sso):
@@ -114,47 +87,28 @@ def test_directory_down_is_503(sso):
     assert client.get("/auth/me", headers=as_(client, "ta@x.io")).status_code == 503
 
 
-def test_password_and_user_management_endpoints_are_off(sso):
-    client, _ = sso
-    h = as_(client, "admin@x.io")
-    assert client.post("/auth/login", json={"email": "admin@x.io", "password": "pw"}).status_code == 409
-    assert client.put("/auth/me/password", json={"current_password": "pw", "new_password": "newpassword"}, headers=h).status_code == 409
-    assert client.post("/auth/users", json={"email": "a@b.c", "password": ""}, headers=h).status_code == 409
-    assert client.patch("/auth/users/1", json={"role": "ta"}, headers=h).status_code == 409
-    assert client.delete("/auth/users/2", headers=h).status_code == 409
-    assert client.get("/auth/google/login", follow_redirects=False).status_code == 409
-    assert client.get("/auth/providers").json() == {"google": False, "mode": "sso"}
-
-
 def test_listing_users_syncs_the_directory_into_the_cache(sso):
     client, d = sso
     d.add("never@x.io", Role.ta, "Never Logged In")
     h = as_(client, "admin@x.io")
     users = {u["email"]: u for u in client.get("/auth/users", headers=h).json()}
     assert users["never@x.io"]["id"] and users["never@x.io"]["active"] and users["never@x.io"]["role"] == "ta"
-    d.users.pop("ta@x.io")  # left the course
+    d.users["ta@x.io"] = DirUser("ta", "ta@x.io", "Tia", None)  # left the course
     users = {u["email"]: u for u in client.get("/auth/users", headers=h).json()}
     assert users["ta@x.io"]["active"] is False and users["admin@x.io"]["active"] is True
 
 
-def test_import_assigns_a_ta_who_never_signed_in(client, storage, monkeypatch):
-    exam_id = make_exam(client)  # made with local sign-in, as before the switch
-    d = FakeDirectory()
-    d.add("admin@x.io", Role.admin)
-    d.add("fresh@x.io", Role.ta, "Fresh TA")
-    monkeypatch.setattr(get_settings(), "auth_mode", "sso")
-    app.dependency_overrides[get_directory] = lambda: d
-    try:
-        client.cookies.clear()
-        client.headers["Remote-Email"] = "admin@x.io"
-        r = upload(client, exam_id, [("s1.pdf", make_pdf())], "student_id,name,ta_emails\ns1,Ann,fresh@x.io\n")
-        assert r.status_code == 200 and r.json()["created"] == 1 and r.json()["items"][0]["ta_emails"] == ["fresh@x.io"]
-        sub = client.get("/submissions").json()[0]
-        fresh = next(u for u in client.get("/auth/users").json() if u["email"] == "fresh@x.io")
-        assert sub["ta_ids"] == [fresh["id"]]
-    finally:
-        app.dependency_overrides.pop(get_directory, None)
-        client.headers.pop("Remote-Email", None)
+def test_import_assigns_a_ta_who_never_signed_in(client, directory, storage):
+    from tests.support import login
+
+    login(client, "admin@x.io")
+    exam_id = make_exam(client)
+    directory.add("fresh@x.io", Role.ta, "Fresh TA")  # in the directory, never signed in: no cache row yet
+    r = upload(client, exam_id, [("s1.pdf", make_pdf())], "student_id,name,ta_emails\ns1,Ann,fresh@x.io\n")
+    assert r.status_code == 200 and r.json()["created"] == 1 and r.json()["items"][0]["ta_emails"] == ["fresh@x.io"]
+    sub = client.get("/submissions").json()[0]
+    fresh = next(u for u in client.get("/auth/users").json() if u["email"] == "fresh@x.io")
+    assert sub["ta_ids"] == [fresh["id"]]
 
 
 # ---- LdapDirectory against an in-memory LDAP server ------------------------------------------------------
@@ -215,9 +169,9 @@ def test_export_users_for_lldap(tmp_path):
     import json
     from app.export_ldap_users import ldap_id, user_docs
     users = [
-        User(id=1, email="Ann.Lee@x.io", name="Ann Lee", password_hash="h", role=Role.admin),
-        User(id=2, email="ann.lee@y.io", name="", password_hash="h", role=Role.ta),
-        User(id=3, email="admin@x.io", name="Root", password_hash="h", role=Role.ta),
+        User(id=1, email="Ann.Lee@x.io", name="Ann Lee", role=Role.admin),
+        User(id=2, email="ann.lee@y.io", name="", role=Role.ta),
+        User(id=3, email="admin@x.io", name="Root", role=Role.ta),
     ]
     docs = user_docs(users)
     assert [d["id"] for d in docs] == ["ann.lee", "ann.lee2", "admin2"]  # unique, and never LLDAP's own "admin"
@@ -249,8 +203,8 @@ def test_export_reads_only_old_columns_and_survives_a_missing_table(tmp_path):
 def test_export_skips_the_user_who_is_the_builtin_admin(monkeypatch):
     from app.export_ldap_users import user_docs
     monkeypatch.setattr(get_settings(), "bootstrap_admin_email", "Boss@x.io")
-    users = [User(id=1, email="boss@x.io", name="Boss", password_hash="h", role=Role.admin),
-             User(id=2, email="ta@x.io", name="T", password_hash="h", role=Role.ta)]
+    users = [User(id=1, email="boss@x.io", name="Boss", role=Role.admin),
+             User(id=2, email="ta@x.io", name="T", role=Role.ta)]
     assert [d["email"] for d in user_docs(users)] == ["ta@x.io"]
 
 
@@ -259,8 +213,8 @@ def test_a_directory_email_that_equals_another_cache_row_merges_instead_of_faili
     client, d = sso
     from app.models import Grade, GradeStatus, Question, Rubric, Student, Submission, submission_tas
     with TestSession() as s:
-        old = User(email="boss@localhost", name="Old Boss", password_hash="", role=Role.admin, ldap_uid="admin2")
-        cur = User(email="boss@example.com", name="Boss", password_hash="", role=Role.admin, ldap_uid="boss")
+        old = User(email="boss@localhost", name="Old Boss", role=Role.admin, ldap_uid="admin2")
+        cur = User(email="boss@example.com", name="Boss", role=Role.admin, ldap_uid="boss")
         s.add_all([old, cur]); s.flush()
         from app.models import Exam
         ex = Exam(name="E"); s.add(ex); s.flush()
@@ -300,9 +254,9 @@ def test_other_users_names_follow_the_directory_in_the_background(sso, monkeypat
     from sqlalchemy import select
     c, d = sso
     monkeypatch.setattr(sso_mod, "_last_sync", float("-inf"))
-    assert c.get("/auth/me", headers={"Remote-Email": "admin@x.io"}).status_code == 200  # first sync
+    assert c.get("/auth/me", headers={"X-Test-Email": "admin@x.io"}).status_code == 200  # first sync
     d.users["ta@x.io"] = DirUser("ta", "ta@x.io", "Tia Renamed", Role.ta)
     monkeypatch.setattr(sso_mod, "_last_sync", float("-inf"))  # a minute passes
-    assert c.get("/auth/me", headers={"Remote-Email": "admin@x.io"}).status_code == 200
+    assert c.get("/auth/me", headers={"X-Test-Email": "admin@x.io"}).status_code == 200
     with TestSession() as db:
         assert db.scalar(select(User.name).where(User.email == "ta@x.io")) == "Tia Renamed"

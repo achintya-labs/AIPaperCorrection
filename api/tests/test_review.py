@@ -8,11 +8,10 @@ from fastapi.testclient import TestClient
 
 from app import pdf as pdf_mod
 
-from app.auth import hash_password
 from app.main import app
 from app.models import Role, Student, Submission, SubmissionStatus, User
 from app.storage import LocalStorage, get_storage
-from tests.test_auth import TestSession, client, login  # noqa: F401  (fixture reuse)
+from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 from tests.test_jobs import run, seed
 
 
@@ -25,8 +24,8 @@ def env(client, tmp_path):
     run(storage)
     with TestSession() as s:
         ta1 = s.query(User).filter_by(email="ta@x.io").one()
-        ta2 = User(email="ta2@x.io", password_hash=hash_password("pw"), role=Role.ta)
-        outsider = User(email="out@x.io", password_hash=hash_password("pw"), role=Role.ta)
+        ta2 = User(email="ta2@x.io", role=Role.ta)
+        outsider = User(email="out@x.io", role=Role.ta)
         s.add_all([ta2, outsider])
         s.get(Submission, sid).tas = [ta1, ta2]
         s.commit()

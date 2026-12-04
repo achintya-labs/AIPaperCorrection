@@ -58,8 +58,7 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=ref,event=tag
-            type=raw,value=latest
-          # run.sh reads this label to compare the image you run with the newest release
+          # which release an image belongs to (informational; run.sh gets its version from the bundle)
           labels: |
             org.opencontainers.image.version=${{ github.ref_name }}
       - name: Build and push
@@ -92,15 +91,14 @@ jobs:
         run: |
           set -eu
           dir="papergrader-$TAG"
-          mkdir -p "$dir/scripts" "$dir/proxy"
+          mkdir -p "$dir"
           cp run.sh docker-compose.yml .env.example "$dir/"
-          cp proxy/nginx.conf "$dir/proxy/"
-          cp scripts/make-cert.sh scripts/claude-login.sh "$dir/scripts/"
-          # Point the bundle's compose file at the published images, tag "latest", so run.sh pulls instead of building
-          # and `./run.sh pullup` always moves to the newest release. The release tag is baked into run.sh as VERSION.
+          # Lock the bundle to this exact version: its compose file names the published images of THIS tag (the same string docker/metadata-action
+          # pushes for a tag ref, e.g. v0.10.1-beta), and the tag is baked into run.sh as VERSION. A release's run.sh and images always match;
+          # `./run.sh update` downloads the next release's bundle (run.sh and compose file together) and restarts on it.
           repo=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
-          sed -i "s|localhost/papergrader|ghcr.io/$repo|; s|:-local}|:-latest}|" "$dir/docker-compose.yml"
-          grep -qF "ghcr.io/$repo}/api:\${PAPERGRADER_TAG:-latest}" "$dir/docker-compose.yml"
+          sed -i "s|localhost/papergrader|ghcr.io/$repo|; s|:-local}|:-$TAG}|" "$dir/docker-compose.yml"
+          grep -qF "ghcr.io/$repo}/api:\${PAPERGRADER_TAG:-$TAG}" "$dir/docker-compose.yml"
           sed -i "s|^VERSION=dev\$|VERSION=$TAG|" "$dir/run.sh"
           grep -qx "VERSION=$TAG" "$dir/run.sh"
           tar -czf "$dir.tar.gz" "$dir"

@@ -7,7 +7,7 @@ install or on files outside the checkout.
 ## One-time setup
 
 ```sh
-./scripts/setup-dev.sh        # same as: make setup
+./run.sh dev setup            # runs ./scripts/setup-dev.sh
 ```
 
 It creates `.venv` (pytest, podman-compose, actionlint and the API's dependencies from `requirements-dev.txt`),
@@ -23,42 +23,36 @@ the requirements change; it is idempotent. Python 3.12 is what the images use; n
 
 ## Everyday commands
 
+`run.sh` is the only entry point, for running the stack and for development alike (`./run.sh --help` lists everything). There is no Makefile and no
+other compose wrapper: `run.sh` adds the project name, the generated extra-domains file and the profiles.
+
 | Command | Does |
 |---|---|
-| `make test` | The checks the commit hook and CI run: API tests, web unit tests, type check, `openapi.json` check |
-| `make test-api` / `make test-web` | One half only |
-| `make test-pg` | The Postgres-only tests against a throwaway container (podman or docker) |
-| `make up` / `make down` / `make restart` | `./run.sh up/down/restart`: start, stop and remove containers, restart them (volumes and data are kept); also `make pull`, `pullup`, `migrate`, `logs`, `ps`, all via `./run.sh` |
-| `make rebuild` | Rebuild the `api`, `worker`, `web` and `claude` images and recreate those containers |
-| `make logs` / `make ps` | Follow logs, list containers |
-| `make ci-lint` | Lint the GitHub workflows offline |
+| `./run.sh dev test` | The checks the commit hook and CI run: API tests, web unit tests, type check, `openapi.json` check |
+| `./run.sh dev test-api` / `dev test-web` | One half only |
+| `./run.sh dev test-pg` | The Postgres-only tests against a throwaway container (podman) |
+| `./run.sh dev test-claude` | Live smoke test against the running claude container |
+| `./run.sh dev lint` | Lint the GitHub workflows (actionlint from the `.venv`) |
+| `./run.sh up` / `down` / `restart` | Start (building the images from the checkout), stop and remove containers, restart them (volumes and data are kept) |
+| `./run.sh dev rebuild` | Rebuild the `api`, `worker`, `web` and `claude` images and recreate just those containers (the gateway is not touched: use `restart` after changing domains or the Caddyfile) |
+| `./run.sh status` / `logs [service]` | List containers, follow logs |
+| `./run.sh compose ...` | Any `podman-compose` command for the project (`exec`, `ps`, `build`, ...) |
 
-### Running the stack
-
-`./scripts/compose.sh <args>` runs compose with the **podman-compose in this repo's `.venv`**, with the project name
-fixed to `papergrader` so containers and volumes are the same whichever way you start the stack:
-
-```sh
-./scripts/compose.sh up --build -d     # passes --profile from AUTH_MODE in .env (sso by default)
-./scripts/compose.sh logs -f worker
-COMPOSE_RUNTIME=docker ./scripts/compose.sh up -d     # the same, with `docker compose`
-```
-
-`./scripts/claude-login.sh` uses this wrapper automatically when `.venv` exists.
+Container names are `papergrader-<role>` (`./run.sh status`); service names, used for `logs` and `compose`, are `db`, `api`, `worker`, `claude`, `web`,
+`caddy` (the gateway), `tinyauth`, `lldap`.
 
 ## Tests
 
 | Suite | Where | Runs on | Time |
 |---|---|---|---|
-| API (auth, import, grading, review, deletion, runner, docs drift) | `api/tests` | SQLite, a stand-in `claude` executable; `AUTH_MODE=local` (set in `tests/conftest.py`) | ~8 s |
-| Single sign-on (`tests/test_sso.py`: `Remote-Email` -> LDAP -> cache row, roles from groups, not enrolled, 409s, directory listing, import of never-signed-in TAs, the LDAP client against an in-memory server, the user export) | `api/tests` | a fake directory and ldap3's mock server | ~1 s |
-| Web unit tests (table search, cross-site request check, import button state, login errors) | `web/src/lib/*.test.ts` | Node's built-in runner | <1 s |
+| API (auth, import, grading, review, deletion, runner, docs drift) | `api/tests` | SQLite, a stand-in `claude` executable, a fake Tinyauth identity and a fake directory (`tests/support.py`: `login(client, email)` acts as that person) | ~8 s |
+| Sign-in (`tests/test_identity.py`: the visitor's cookie is checked with Tinyauth, forged cookies and identity headers are refused, the answer is cached, the instance is chosen by host; `tests/test_sso.py`: LDAP -> cache row, roles from groups, not enrolled, directory listing, import of never-signed-in TAs, the LDAP client against an in-memory server, the user export) | `api/tests` | a fake directory and ldap3's mock server | ~1 s |
+| Web unit tests (table search, cross-site request check, import button state, logout address) | `web/src/lib/*.test.ts` | Node's built-in runner | <1 s |
 | Type check and build | `web/` | `astro sync` (generates the `astro:*` types), `tsc`, `astro build` | ~10 s |
 | SQLite engine used by the tests (`tests/test_sqlite_mode.py`: migrations on a file, pragmas, racing claims) | `api/tests` | a temporary SQLite file | ~2 s |
 | Postgres-only (foreign keys, row locks, job claiming, migrations) | `api/tests_pg` | a real Postgres; skipped unless `PG_TEST_URL` is set | ~2 s |
 
-The API suite is fast because the tests hash passwords at bcrypt's minimum cost (`BCRYPT_ROUNDS=4`, set in
-`api/tests/conftest.py`); production keeps the default of 12. The tests run on in-memory SQLite, which does not enforce foreign keys and ignores
+The tests run on in-memory SQLite, which does not enforce foreign keys and ignores
 `FOR UPDATE`, which is why `tests_pg` exists. Browser end-to-end tests are not in the repo yet (see
 [libraries.md](libraries.md#testing-and-quality)).
 
@@ -96,7 +90,7 @@ unanchored `storage/` also hides the `api/app/storage` Python package, which pas
 | **API tests** | `pytest` on Python 3.12, and `docs/openapi.json` matches the code |
 | **Postgres tests and migrations** | Postgres 16 service: `alembic upgrade head` on an empty database, `alembic check`, then `tests_pg` |
 | **Web** | `npm ci`, unit tests, `astro sync`, type check, build |
-| **Compose and workflows** | `docker compose config` parses with both profiles (`sso`, `local`) and with published images; the sso profile publishes **exactly one** host port; `run.sh` and `scripts/*.sh` parse; `actionlint` on the workflows |
+| **Compose and workflows** | `podman-compose config` parses (including the one-shot profiles) and with published images; every container has its `papergrader-<role>` name and the data volumes keep their old names; the stack publishes **exactly one** host port; `run.sh` and `scripts/*.sh` parse; `actionlint` on the workflows |
 | **Image builds** (pull requests only) | Builds the `api`, `web`, `claude` and `gateway` Dockerfiles without pushing, so a broken Dockerfile fails before merge |
 
 `scripts/waf-probe.py` sends realistic API requests (every endpoint: JSON edits with PUT/PATCH/DELETE, rubrics and feedback full of code, 14 to 100 MB multipart uploads, long ID lists, 1800 random session cookies) through the real `(waf)` snippet of `gateway/Caddyfile` in a throwaway container and lists any that are blocked, with the rule id; it also checks that XSS/SQLi in a URL, attack-like names and error text in an HTML response still are. Run it after changing the Caddyfile or the API. It needs podman and the built gateway image.
@@ -105,13 +99,14 @@ Not covered by CI: the gateway itself (Caddy/Coraza rules, Tinyauth, LLDAP, the 
 `gateway/Caddyfile`, `docker-compose.yml` or `run.sh`, start the stack (`./run.sh up`) and walk through the checks in
 [how-it-runs.md](how-it-runs.md#first-run-checklist); the sign-in flow is diagrammed in [workflows.md](workflows.md#9-signing-in-with-the-gateway-sso).
 
-### Compose profiles and the two sign-in modes
+### Compose profiles
 
-`docker-compose.yml` puts services behind profiles: `sso` (`caddy`, `tinyauth`, `lldap`), `local` (the nginx
-`proxy`), `setup` (the one-shots `lldap-db-init` and `lldap-bootstrap`, run with `--rm` by `./run.sh up` *before* the sso services) and `migrate` (`lldap-import`, run only by `./run.sh migrate`).
-Long-running services must never `depends_on` a one-shot: Podman records that as `--requires`, and after a reboot it then refuses to restart the service (`dependencies … are not running: container state improper`). `run.sh` and `scripts/compose.sh` add `--profile $AUTH_MODE`; a plain
-`podman-compose` call without a profile starts only `db`, `claude`, `api`, `worker` and `web`. For development without the gateway use
-`AUTH_MODE=local` (`./run.sh --auth-mode local`, or the uvicorn recipe in [how-it-runs.md](how-it-runs.md#local-development-without-containers)).
+The gateway services (`caddy`, `tinyauth`, `lldap`) always run. Only the one-shots sit behind profiles: `setup` (`lldap-db-init` and `lldap-bootstrap`, run with `--rm` by
+`./run.sh up` *before* the long-running services) and `migrate` (`lldap-import`, run only by `./run.sh migrate`). Long-running services must never `depends_on` a one-shot: Podman records that as
+`--requires`, and after a reboot it then refuses to restart the service (`dependencies … are not running: container state improper`). A plain `podman-compose` call is
+not supported: it skips the project name and the generated `docker-compose.domains.yml`.
+
+There is one way to sign in (Tinyauth + LDAP), so development uses the stack too: `./run.sh up`, then `./run.sh dev rebuild` after code changes. The API tests fake both.
 
 ## Publishing images
 
@@ -136,47 +131,39 @@ Publishing happens **only when you push a tag that starts with `v`**. Nothing is
 
 | Tag you push | Image tags |
 |---|---|
-| `v1.2.3` | `1.2.3`, `1.2`, `v1.2.3`, `latest` |
-| any other `v*` (for example `v2-beta`) | the tag itself, and `latest` |
+| `v1.2.3` | `1.2.3`, `1.2`, `v1.2.3` |
+| any other `v*` (for example `v0.10.1-beta`) | the tag itself (`v0.10.1-beta`) |
 
 To release: `git tag v1.0.0 && git push origin v1.0.0`. CI runs first; if it fails nothing is published.
 
-The same run also creates a **GitHub Release** with `papergrader-v1.0.0.tar.gz` attached. It holds `run.sh`,
-`docker-compose.yml`, `.env.example`, `proxy/nginx.conf`, the certificate and Claude-login scripts, with the release tag baked
-into `run.sh` (`VERSION=`; printed on every call). On `up`/`restart` `run.sh` compares the `org.opencontainers.image.version`
-label of the local image (set by the release workflow) with the latest GitHub release (3 s timeout, silent if it fails)
-and prints a hint to run `./run.sh pullup` when a newer one exists. The bundle's compose file is rewritten to name the published images with the tag
-`latest` (`ghcr.io/<owner>/<repo>/api:latest` and so on), so `./run.sh pull` knows exactly what to download. The
+The same run also creates a **GitHub Release** with `papergrader-v1.0.0.tar.gz` attached. It holds `run.sh`, `docker-compose.yml` and `.env.example`.
+
+**`run.sh` and the images are version-locked.** The release workflow bakes the tag into the bundle twice: `VERSION=v1.0.0` in `run.sh`, and in the bundle's compose file every
+image is `ghcr.io/<owner>/<repo>/<name>:${PAPERGRADER_TAG:-v1.0.0}` (the tag string `docker/metadata-action` pushes for a tag ref, `type=ref,event=tag`). Each step has a `grep` assertion in the workflow.
+`latest` is **no longer pushed** (an old bundle's `pullup` pulls `latest` and would otherwise get new images under an old compose file, which cannot work together); it stays at the last release made before the version lock. `./run.sh update` asks GitHub for the newest release (3 s timeout and silent when `up` checks), downloads that release's bundle,
+copies its files over the install (never `.env`, certificates or data), replaces `run.sh` last (a new file moved into place, so the running shell isn't disturbed) and runs `./run.sh up`
+from the new `run.sh`, which pulls exactly the images of that release. `./run.sh update v1.0.0` installs a given release (a release the API lists as the newest also works for prereleases such as `-beta` tags,
+as long as the release isn't marked a prerelease on GitHub: `releases/latest` skips those, so `update` then falls back to the newest entry of the release list). The
 Dockerfiles stay in the repository: only CI uses them. A server never builds anything.
 
 ### Running a release on a server
 
 ```sh
 tar xzf papergrader-v1.0.0.tar.gz && cd papergrader-v1.0.0
-./run.sh --domain lan.internal --admin-email me@example.edu   # first run: writes .env and the gateway secrets, makes the certificate, pulls, starts
-./run.sh login                                               # sign Claude in once
+./run.sh up --domain lan.internal --admin-email me@example.edu   # first run: writes .env and the gateway secrets, makes the certificate, pulls, starts
+./run.sh claude-login                                            # sign Claude in once
 # then: add <DOMAIN>, auth.<DOMAIN> and lldap.<DOMAIN> to /etc/hosts, open https://<DOMAIN>:5904, sign in as admin (LLDAP_ADMIN_PASSWORD in .env)
+./run.sh update                                                  # later: the newest release
 ```
 
-`run.sh` needs only Podman (it installs `podman-compose` into `./.venv` if missing). It generates `JWT_SECRET`, `CLAUDE_RUNNER_TOKEN`, `DB_PASSWORD`, the
-LLDAP and Tinyauth secrets and the LDAP admin password (printed once), sets `AUTH_MODE`, `DOMAIN`, `HTTPS_PORT`, `EXTRA_DOMAINS` (when given; it also writes the gitignored `docker-compose.domains.yml` and `gateway/sites/domains.caddy` on every run), `COOKIE_SECURE`, `ALLOWED_HOSTS` and
-`PUBLIC_BASE_URL`, makes the self-signed gateway certificate in `gateway/tls/`, and never overwrites an existing `.env`. The release bundle
-carries `docker-compose.yml` pointing at the published `api`, `web`, `claude` and `gateway` images. Other commands: `up`, `down`, `restart`, `pull`, `pullup` (down, pull, up: the way to update to the newest release),
-`status`, `logs [service]`, `login`, `migrate` (manual: copy old users into LDAP). In a git checkout (it has `./api`) it builds the images locally instead.
+`run.sh` needs only Podman (it installs `podman-compose` into `./.venv` if missing). It generates `CLAUDE_RUNNER_TOKEN`, `DB_PASSWORD`, the LLDAP and Tinyauth secrets and the LDAP admin
+password (printed once), sets `DOMAIN`, `HTTPS_PORT` and `ALLOWED_HOSTS`, writes the gitignored `docker-compose.domains.yml`, `gateway/sites/domains.caddy` and `TINYAUTH_INSTANCES` on every run
+(from `EXTRA_DOMAINS`), makes the self-signed gateway certificates in `gateway/tls/`, and never overwrites an existing `.env`. In a git checkout (it has `./api`) it builds the images locally instead,
+and `update` tells you to `git pull`.
 
-### Running the published images
-
-The compose file builds locally by default. Point it at the registry instead:
-
-```sh
-export PAPERGRADER_REGISTRY=ghcr.io/<owner>/<repo>   # lower-case
-export PAPERGRADER_TAG=1.0.0    # a release bundle already defaults to latest; set this only to pin
-docker compose pull && docker compose up -d --no-build
-```
-
-GHCR packages are **private** by default: either make them public in the package settings or `docker login ghcr.io`
+GHCR packages are **private** by default: either make them public in the package settings or `podman login ghcr.io`
 on the server. Because the Claude CLI is installed unpinned, two builds of the `claude` image can contain different
-CLI versions; pin the tag you deploy. `.github/dependabot.yml` opens weekly update PRs, which go through the same CI.
+CLI versions; the version lock above pins the tag you deploy. `.github/dependabot.yml` opens weekly update PRs, which go through the same CI.
 
 ### First push to GitHub
 

@@ -4,19 +4,18 @@ import { pageAllowed } from "./lib/access";
 
 const API = process.env.API_INTERNAL_URL ?? "http://localhost:8000";
 
-// "sso" (default): a gateway signs people in and sends Remote-Email/Remote-Name; "local": our own login page and cookie.
-const SSO = (process.env.AUTH_MODE ?? "sso") !== "local";
-
 interface Who { user: App.Locals["user"]; status: number }
 
 async function currentUser(h: Headers): Promise<Who> {
   const headers: Record<string, string> = {};
-  // Local mode identifies you by the session cookie; sso by the headers the gateway adds (the API decides whether to trust them).
-  for (const name of ["cookie", "remote-user", "remote-name", "remote-email"]) {
-    const v = h.get(name);
-    if (v) headers[name] = v;
-  }
-  if (!SSO && !headers.cookie) return { user: null, status: 401 };
+  // You are identified by your Tinyauth session cookie: the API checks it with Tinyauth (no identity headers are trusted).
+  const cookie = h.get("cookie");
+  if (cookie) headers.cookie = cookie;
+  else return { user: null, status: 401 };
+  // The API picks the Tinyauth of the domain the person used (each extra domain has its own cookie), and this fetch goes to api:8000,
+  // so the address the browser used has to be passed on, the way Caddy passes it to us.
+  const host = firstValue(h.get("x-forwarded-host")) ?? h.get("host");
+  if (host) headers["x-forwarded-host"] = host;
   try {
     const res = await fetch(`${API}/auth/me`, { headers });
     return { user: res.ok ? await res.json() : null, status: res.status };
@@ -31,7 +30,7 @@ const NOTICE: Record<number, [string, string]> = {
   503: ["Temporarily unavailable", "The service or the user directory can't be reached right now. Try again in a minute."],
 };
 
-/** A plain page for sign-in problems in sso mode (there is no login page to send people to). */
+/** A plain page for sign-in problems (the login screen belongs to the gateway, so there is no login page here). */
 function notice(status: number): Response {
   const [title, text] = NOTICE[status] ?? NOTICE[503];
   const logout = process.env.LOGOUT_URL ? `<p><a href="${process.env.LOGOUT_URL.replace(/"/g, "")}">Sign out</a></p>` : "";
@@ -61,13 +60,7 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
 
   const { user, status } = await currentUser(ctx.request.headers);
   ctx.locals.user = user;
-  if (SSO) {
-    if (!user) return notice(status);  // 401 not via the gateway, 403 not enrolled, 503 directory down
-    if (path === "/login") return ctx.redirect("/");  // the login page is retired in sso mode
-  } else {
-    if (!user && path !== "/login") return ctx.redirect("/login");
-    if (user && path === "/login") return ctx.redirect("/");
-  }
+  if (!user) return notice(status);  // 401 not signed in, 403 not enrolled, 503 sign-in service or directory down
   if (path.startsWith("/admin") && !(user && pageAllowed(path, user))) {
     return ctx.redirect("/");
   }

@@ -11,7 +11,7 @@ Source files are named next to each diagram so you can check them against the co
 6. [Request path and authentication](#6-request-path-and-authentication)
 7. [Claude login and readiness](#7-claude-login-and-readiness)
 8. [Restarts and recovery](#8-restarts-and-recovery)
-9. [Signing in with the gateway (sso)](#9-signing-in-with-the-gateway-sso)
+9. [Signing in with the gateway](#9-signing-in-with-the-gateway)
 10. [People and roles](#10-people-and-roles)
 11. [Moving users from an older install (manual)](#11-moving-users-from-an-older-install-manual)
 
@@ -24,7 +24,7 @@ Who does what, from an empty system to an exported gradebook.
 ```mermaid
 flowchart TD
     subgraph setup["Admin: one-time setup"]
-        A1["Start the stack"] --> A2["Sign Claude in once<br/>claude-login.sh"]
+        A1["Start the stack"] --> A2["Sign Claude in once<br/>./run.sh claude-login"]
         A2 --> A3["Add TAs in LLDAP<br/>group papergrader_tas"]
         A3 --> A4["Create exam"]
         A4 --> A5["Write rubric<br/>questions, max points, criteria"]
@@ -321,13 +321,10 @@ flowchart TD
 
 ## 6. Request path and authentication
 
-**Single sign-on (the default, `AUTH_MODE=sso`).** The browser only ever talks to the Caddy gateway: Coraza WAF, then Tinyauth's
-`forward_auth` (login against LDAP, optionally Google), which adds `Remote-User/Name/Email`; `web` proxies `/api/*` to the API with those
-headers; the API looks the email up in LDAP (admin / TA group, else 403 "not enrolled") and keeps the `users` row in step. The diagrams
-below describe `AUTH_MODE=local` (the app's own cookie login). See [how-it-runs.md](how-it-runs.md#single-sign-on-the-default-auth_modesso).
-
-The browser only ever talks to the Astro `web` service. It serves pages and proxies `/api/*` to FastAPI over
-the private network, so the session cookie is same-origin and the API need not be public.
+The browser only ever talks to the gateway. Caddy runs the Coraza WAF, then Tinyauth's `forward_auth` (login against LDAP, optionally Google), which only lets
+signed-in people through. `web` serves pages and proxies `/api/*` to the API over the private network, so the session cookie is same-origin and the API need not be public.
+**The API decides who is calling by asking Tinyauth**, with the visitor's own cookie; it never trusts an identity header. See
+[how-it-runs.md](how-it-runs.md#single-sign-on).
 
 ```mermaid
 sequenceDiagram
@@ -335,71 +332,46 @@ sequenceDiagram
     participant B as Browser
     participant W as web, Astro server
     participant A as api, FastAPI
+    participant T as tinyauth
     participant D as Postgres
 
-    Note over B,W: Page request, for example GET /review/7
-    B->>W: GET /review/7 with session cookie
+    Note over B,W: Page request, for example GET /review/7 (already through the gateway)
+    B->>W: GET /review/7 with the Tinyauth session cookie
     W->>A: GET /auth/me with the cookie
-    alt no valid session
+    A->>T: GET /api/context/user with the same cookie
+    alt no cookie, or Tinyauth does not accept it
+        T-->>A: not authenticated
         A-->>W: 401
-        W-->>B: 302 to /login
-    else valid, path under /admin and role is not admin
+        W-->>B: "Not signed in" page
+    else Tinyauth unreachable
+        A-->>W: 503
+    else signed in
+        T-->>A: email, name
+        A->>A: LDAP lookup: admin / TA group, else 403 "not enrolled"
         A-->>W: user
-        W-->>B: 403
-    else valid
-        A-->>W: user
-        W-->>B: HTML with the React island
+        Note over W,B: under /admin and role is not admin: redirect to /. Otherwise the HTML with the React island
     end
 
     Note over B,A: API call from the island, for example PATCH /api/grades/42
     B->>W: PATCH /api/grades/42 with Origin and JSON body
     W->>W: Astro origin check, form-like or content-type-less non-GET must match host
     W->>A: PATCH /grades/42, cookie and streamed body forwarded
-    A->>A: verify JWT cookie, load active user
-    A->>A: role check, TA scoping via visible_submissions
+    A->>T: who is this cookie? (answer cached a few seconds)
+    A->>A: LDAP role check, TA scoping via visible_submissions
     A->>D: query or update
     D-->>A: rows
     A-->>W: JSON
     W-->>B: same status, headers and body
 ```
 
-### Sign in with Google
-
-Optional (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PUBLIC_BASE_URL`). It only signs in users an admin already created.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant B as Browser
-    participant A as api (via web proxy)
-    participant G as Google
-
-    B->>A: GET /api/auth/google/login
-    A-->>B: 302 to Google + oauth_tx cookie (state, nonce, PKCE verifier)
-    B->>G: sign in, consent
-    G-->>B: 302 /api/auth/google/callback?code&state
-    B->>A: callback with oauth_tx cookie
-    A->>A: state matches cookie?
-    A->>G: exchange code + PKCE verifier + client secret
-    G-->>A: id_token
-    A->>A: verify signature, iss, aud, exp, nonce, email_verified
-    alt active user with that email
-        A-->>B: 302 / and session cookie
-    else unknown, inactive or any check failed
-        A-->>B: 302 /login?error=google_*
-    end
-```
-
 Authentication facts:
-- Login sets an **HttpOnly, SameSite=Lax** cookie `session` holding an HS256 JWT (`JWT_SECRET`, lifetime
-  `JWT_EXPIRE_MINUTES`); `Secure` is added when `COOKIE_SECURE=true`.
-- **Roles:** `admin` (everything) and `ta` (only submissions they are assigned to). Scoping lives in one
+- **There is no session of the API's own** (no login endpoint, no password, no JWT). The cookie is Tinyauth's; the API forwards the `Cookie` header and trusts only Tinyauth's reply,
+  cached per cookie for a few seconds (`TINYAUTH_CACHE_SECONDS`), so signing out or leaving the groups takes effect within seconds. Several domains have several Tinyauth instances; the
+  API picks the one for the host the person used (`TINYAUTH_INSTANCES`).
+- A header such as `Remote-Email` on a request is ignored. Before, the API believed it because only the gateway could reach it; now even something else on the private network can't pose as someone.
+- **Roles:** `admin` (everything) and `ta` (only submissions they are assigned to), from LDAP groups. Scoping lives in one
   place, `visible_submissions` in `routes/submissions.py`. Inaccessible items return **404**, not 403.
-- **Password changes end sessions.** Each user has a `token_version`, copied into the token as the claim `v` when it
-  is issued. A change or admin reset bumps it, so every older token is rejected with 401. The session that made the
-  change gets a fresh token and carries on. Role, active state and deletion are checked from the database on every
-  request, so they apply immediately too.
-- **CSRF:** SameSite=Lax plus an origin check in the web middleware (`web/src/lib/csrf.ts`). A write must carry an
+- **CSRF:** an origin check in the web middleware (`web/src/lib/csrf.ts`). A write must carry an
   `Origin` naming the host the server was addressed with, and that host must be in `ALLOWED_HOSTS`, which is read at
   runtime (see [how-it-runs.md](how-it-runs.md#allowed_hosts)). Form-like and content-type-less writes are held to
   this; JSON is not, because a cross-site page can't send it without a CORS preflight the server never approves.
@@ -414,14 +386,14 @@ flowchart TD
     S["docker compose up / podman-compose up"] --> H["claude container healthy<br/>liveness only: GET /health"]
     H --> L{"Credentials present in the<br/>claude-home volume, or API key,<br/>or OAuth token env var?"}
     L -- no --> N1["claude auth status: loggedIn false<br/>GET /grader/status: ready false<br/>Admin sees warning banner on Exams page"]
-    N1 --> N2["Admin runs: claude-login.sh<br/>= claude auth login in the container"]
+    N1 --> N2["Admin runs: ./run.sh claude-login<br/>= claude auth login in the container"]
     N2 --> N3["Open printed URL in a browser,<br/>sign in, paste the code back"]
     N3 --> N4["Credentials stored in claude-home volume"]
     N4 --> OK
-    N1 --> ALT["Alternative: claude-login.sh token,<br/>put CLAUDE_CODE_OAUTH_TOKEN in .env,<br/>or set ANTHROPIC_API_KEY"]
+    N1 --> ALT["Alternative: ./run.sh claude-token,<br/>put CLAUDE_CODE_OAUTH_TOKEN in .env,<br/>or set ANTHROPIC_API_KEY"]
     ALT --> OK
     L -- yes --> OK["ready true<br/>papers grade normally"]
-    N1 -. "papers imported meanwhile" .-> F["Fail with: Claude is not logged in.<br/>Run claude-login.sh"]
+    N1 -. "papers imported meanwhile" .-> F["Fail with: Claude is not logged in.<br/>Run ./run.sh claude-login"]
     F --> R["After login: Grade all"]
     R --> OK
 ```
@@ -471,7 +443,7 @@ What this guarantees and what it doesn't:
 
 ---
 
-## 9. Signing in with the gateway (sso)
+## 9. Signing in with the gateway
 
 What happens from typing the address to seeing the app. `caddy` is the only published service; everything behind it is on a private network.
 
@@ -496,9 +468,11 @@ sequenceDiagram
     T-->>B: session cookie for DOMAIN, redirect back to the app
     B->>C: GET https://DOMAIN:5904/ (with cookie)
     C->>T: forward_auth
-    T-->>C: 200 + Remote-User, Remote-Name, Remote-Email
-    C->>W: request with the Remote-* headers
-    W->>A: GET /auth/me (headers forwarded)
+    T-->>C: 200 (signed in)
+    C->>W: the request
+    W->>A: GET /auth/me (cookie forwarded)
+    A->>T: GET /api/context/user with the visitor's cookie
+    T-->>A: authenticated: email, name
     A->>L: read-only bind: find person by mail, read groups
     L-->>A: uid, name, member of papergrader_tas
     A->>A: upsert the users-table cache row (same id as before if the email matches)
@@ -510,14 +484,15 @@ Failure branches, all decided by the API on every request (LDAP answers are cach
 
 | Situation | Result |
 |---|---|
-| No `Remote-Email` (reached without the gateway) | 401 "Not signed in" page |
+| No cookie, or Tinyauth rejects it (expired, forged) | 401 "Not signed in" page |
+| Tinyauth unreachable | 503 "temporarily unavailable" |
 | In LDAP but in neither group | 403 "Your account is not enrolled in Paper Grader" page; their cached row is deactivated |
 | In `papergrader_admins` (or both groups) | admin |
 | In `papergrader_tas` only | TA |
 | LLDAP unreachable | 503 "temporarily unavailable" |
 | WAF rule matched | 403 from Caddy before anything else sees the request |
 
-Logging out goes to Tinyauth (`LOGOUT_URL`); the app keeps no session of its own in this mode.
+Logging out goes to Tinyauth (`LOGOUT_URL`); the app keeps no session of its own.
 
 ---
 
@@ -552,18 +527,18 @@ flowchart TD
 
 ## 11. Moving users from an older install (manual)
 
-Installs made before single sign-on have their own users. Nothing is migrated automatically; you run it when ready.
+Installs that used the app's own password login have their own users. Nothing is migrated automatically; you run `./run.sh migrate` when ready.
 
 ```mermaid
 flowchart TD
-    U["./run.sh up on an old .env"] --> M["No AUTH_MODE: switch to sso,<br/>generate gateway secrets, start the gateway<br/>(users untouched)"]
+    U["./run.sh up on an old .env<br/>(AUTH_MODE=local)"] --> M["Generate gateway secrets, retire the old containers,<br/>start the gateway, leave .migrate-pending<br/>(users untouched)"]
     M --> Q{"Ready to move the users?"}
     Q -- "later / never" --> N["Only the built-in LLDAP admin can sign in<br/>(it becomes an app admin)"]
     Q -- "yes" --> R["./run.sh migrate"]
     R --> R1["export: the api image prints active users as JSON lines<br/>run.sh writes ldap-bootstrap/users.jsonl on the host"]
-    R1 --> R2["start LLDAP, wait until healthy"]
+    R1 --> R2["start the database and LLDAP, upgrade the schema"]
     R2 --> R3["lldap-import (one-shot) creates each user<br/>in papergrader_admins or papergrader_tas, no password"]
-    R3 --> R4["Admin sets passwords in LLDAP<br/>or whitelists Google sign-in"]
+    R3 --> R4["Admin sets passwords in LLDAP<br/>or whitelists Google sign-in<br/>(.migrate-pending is removed)"]
     R4 --> R5["First sign-in: matched by email to the old row<br/>-> same papers, grades and review history"]
 ```
 

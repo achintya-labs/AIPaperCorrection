@@ -4,7 +4,7 @@ export type SubmissionStatus =
 export type GradeStatus = "pending" | "reviewed" | "overridden";
 
 export interface User { id: number; email: string; name: string; role: Role; permissions: string[] }
-export interface UserAdmin extends User { active: boolean; has_password: boolean; assigned_papers: number; reviewed_grades: number }
+export interface UserAdmin extends User { active: boolean; assigned_papers: number; reviewed_grades: number }
 export interface Exam { id: number; name: string; model_override: string | null }
 export interface Criterion { description: string; points: number }
 export interface Question {

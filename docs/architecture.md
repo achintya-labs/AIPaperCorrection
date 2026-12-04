@@ -11,25 +11,24 @@ separately so the AI's original output is always kept.
 
 ```mermaid
 flowchart LR
-    U["Browser<br/>TA or admin"] -->|"HTTPS :5904 (sso) or :8443 (local)"| GW
+    U["Browser<br/>TA or admin"] -->|"HTTPS :5904"| GW
 
     subgraph stack["Compose project: one host"]
-        subgraph gwsub["Gateway (AUTH_MODE=sso, the default)"]
+        subgraph gwsub["Gateway"]
             GW["caddy<br/>Coraza WAF + OWASP CRS<br/>the only published port"]
-            TA["tinyauth<br/>login, Remote-* headers"]
+            TA["tinyauth<br/>login; says who a cookie is"]
             LD["lldap<br/>users and groups"]
             GW -->|"forward_auth"| TA
             TA -->|"LDAP bind"| LD
         end
-        PX["proxy (AUTH_MODE=local)<br/>nginx, TLS termination<br/>certs/tls.crt + tls.key"]
         WEB["web<br/>Astro server + React islands<br/>proxies /api/*"]
         API["api<br/>FastAPI"]
         WRK["worker<br/>same image as api<br/>python -m app.jobs.worker"]
         CLD["claude<br/>runner + Claude Code CLI<br/>port 9000, internal only"]
         DB[("db<br/>Postgres 16<br/>databases: grader, lldap")]
 
-        GW -->|"HTTP, Remote-* headers"| WEB
-        PX -.->|"local mode"| WEB
+        GW -->|"HTTP"| WEB
+        API -->|"GET /api/context/user<br/>with the visitor's cookie"| TA
         API -->|"read-only LDAP:<br/>role from groups"| LD
         LD --> DB
         WEB -->|"/api/* proxied"| API
@@ -54,31 +53,29 @@ flowchart LR
 
 | Service | Image / code | Responsibility | Holds |
 |---|---|---|---|
-| `caddy` | `gateway/Dockerfile` (Caddy + Coraza + OWASP CRS), `gateway/Caddyfile` | sso only. The **only published port**. WAF first, then Tinyauth `forward_auth`, then `web`. Serves `<DOMAIN>` (the app), `auth.<DOMAIN>` and `lldap.<DOMAIN>` with a self-signed certificate from `gateway/tls/` | the TLS key |
-| `tinyauth` | `ghcr.io/tinyauthapp/tinyauth` | sso only. Login portal; checks LDAP (and optionally Google); tells Caddy to add `Remote-User/Name/Email`. With `EXTRA_DOMAINS` there is one more instance per extra domain (`tinyauth-N`, generated into `docker-compose.domains.yml`) because its session cookie belongs to a single domain; Caddy picks the instance by the domain asked for | LDAP read-only bind password |
-| `lldap` | `lldap/lldap` on Postgres | sso only. The user directory and its admin UI: users, passwords, the two role groups | its Postgres password, JWT secret, key seed |
-| `lldap-db-init`, `lldap-bootstrap` | `postgres:16`, `lldap/lldap` | sso only, one-shots (profile `setup`) that `./run.sh up` runs with `--rm` before the services above: create the `lldap` role/database; create the read-only account, the groups and the first admin. They never import people (that is `./run.sh migrate`), and nothing depends on them, so reboots can restart everything | |
-| `proxy` | `nginx` | local mode only: the old HTTPS front door | the TLS key |
+| `caddy` (container `papergrader-gateway`) | `gateway/Dockerfile` (Caddy + Coraza + OWASP CRS), `gateway/Caddyfile` | The **only published port**. WAF first, then Tinyauth `forward_auth` (keeps signed-out people out), then `web`. Serves `<DOMAIN>` (the app), `auth.<DOMAIN>` and `lldap.<DOMAIN>`, and the extra domains | its TLS certificates (`gateway/tls/`) |
+| `tinyauth` (`papergrader-sso`) | `ghcr.io/tinyauthapp/tinyauth` | Login portal; checks LDAP (and optionally Google); **answers the API's "who is this cookie?"** (`/api/context/user`). With `EXTRA_DOMAINS` there is one more instance per extra domain (`papergrader-sso-<domain>`), each with its own cookie | its bind password, Google keys |
+| `lldap` (`papergrader-directory`) | `lldap/lldap` on Postgres | The user directory and its admin UI: users, passwords, the two role groups | its Postgres password, JWT secret, key seed |
+| `papergrader-directory-db-init`, `-bootstrap` | `postgres:16`, `lldap/lldap` | One-shots (profile `setup`) that `./run.sh up` runs with `--rm` before the services above: create the `lldap` role/database; create the read-only account, the two role groups and the built-in admin as an app admin. `-import` (profile `migrate`) runs only on `./run.sh migrate` | |
 | `web` | `web/` (Astro 5, Node adapter, React 18 islands) | Pages, sign-in notices, role gate for `/admin`, same-origin proxy `/api/*` → `api` | nothing secret |
-| `api` | `api/` (FastAPI, SQLAlchemy 2, Alembic) | Sign-in (sso: reads `Remote-Email`, looks the person up in LDAP; local: password/Google), exams/rubrics, import, review, export. Runs migrations on start | `JWT_SECRET`, DB password, runner token, LDAP observer password |
-| `worker` | same image as `api` | Claims queued papers, renders pages, calls the grader, validates and stores results; recovers stale jobs | DB password, runner token (also `JWT_SECRET` and the bootstrap password, see below) |
+| `api` (`papergrader-api`) | `api/` (FastAPI, SQLAlchemy 2, Alembic) | Asks Tinyauth who the visitor is (with their cookie), looks the person up in LDAP for the role, exams/rubrics, import, review, export. Runs migrations on start | DB password, LDAP bind password |
+| `worker` | same image as `api` | Claims queued papers, renders pages, calls the grader, validates and stores results; recovers stale jobs | DB password, runner token |
 | `claude` | `claude/Dockerfile` (Python + Node + Claude Code CLI) | Runs `claude -p` on request, owns the Claude login | Claude credentials, runner token |
 | `db` | `postgres:16` | All state, and the job queue | data |
 
 The `api` and `worker` containers never see Claude credentials: `docker-compose.yml` passes them an explicit
-list of variables (`x-app-env`) instead of `env_file`. Limitation: both share that one block, so the worker
-also receives `JWT_SECRET` and the bootstrap admin password, which it never uses. Splitting the block would
-tighten this.
+list of variables (`x-app-env`) instead of `env_file`. Both share that one block, so the worker also receives the
+LDAP bind password, which it never uses. Splitting the block would tighten this.
 
 ## Code map
 
 ```
 api/app/
-  main.py            app, CORS, bootstrap admin, routers
+  main.py            app, CORS, routers
   permissions.py     role -> permissions table (the one place to change what a role may do); stats.py: mean/std/histogram helpers
   config.py          Settings (env vars)
   db.py, models/     SQLAlchemy engine/session, all tables
-  auth/              current_user (sso: Remote-Email -> directory; local: JWT cookie), require_admin, password hashing,
+  auth/              current_user (identity.py: cookie -> Tinyauth -> email; directory.py: LDAP role), require_admin, require_permission,
                      directory.py (LDAP: person by email, role from groups, listing), sso.py (users-table cache sync)
   export_ldap_users.py  one-off: prints existing users as LLDAP import lines (used by ./run.sh migrate)
   routes/            auth, exams, overview, submissions, imports, grading, review
@@ -92,7 +89,7 @@ api/alembic/         migrations (0001_initial ... 0009_user_ldap_uid)
 gateway/             Dockerfile (Caddy + Coraza), Caddyfile (WAF rules, forward_auth), tls/ (certificate, not in git)
 web/src/             pages/ (Astro), components/ (React), lib/api.ts, middleware.ts, pages/api/[...path].ts
 claude/              Dockerfile, requirements.txt
-scripts/             claude-login.sh, export-openapi.py
+scripts/             export-openapi.py, precommit.sh, setup-dev.sh, ...
 ```
 
 ## Data model
@@ -103,10 +100,9 @@ erDiagram
         int id PK
         string email UK
         string name
-        string password_hash
         enum role "admin or ta"
         bool active
-        int token_version "bumped on password change"
+        string ldap_uid UK "the directory entry this cache row mirrors"
     }
     EXAMS {
         int id PK
@@ -206,12 +202,8 @@ Uniqueness: one submission per `(exam, student)`, one grade per `(submission, qu
 | **Several TAs per paper** via `submission_tas`; grade rows are shared | Double-marking without duplicating grades | `models`, `routes/submissions.py` |
 | **Optimistic lock on grades** (`version`) | Two TAs can't silently overwrite each other; loser gets a 409 with the current value | `routes/review.py` |
 | **Postgres is the queue** (`status='queued'` + `SKIP LOCKED`) | No extra service; fine for classroom volumes. Crash recovery: a restarted worker requeues its own jobs at once (`claimed_by`), anyone else's after a timeout (`claimed_at`) | `jobs/queue.py`, `jobs/worker.py` |
-| **sso mode: LDAP decides, the `users` table is a cache** | The gateway authenticates and sends `Remote-Email`; the API reads the person's groups from LDAP (`auth/directory.py`), creates/updates the cache row matched by uid or case-insensitive email (`auth/sso.py`) and deactivates it when they leave the groups. Grades and assignments keep pointing at the same ids | `auth/__init__.py`, `auth/sso.py`, `auth/directory.py` |
-| **Roles are read from the database on every request** (local mode), not stored in the cookie | Role changes, deactivation and deletion take effect immediately on live sessions | `auth/__init__.py`, `routes/auth.py` |
-| **Sessions carry a `token_version`**; a password change bumps it | The cookie is a stateless signed token, so this is how a changed or reset password ends the account's other sessions. Tokens issued before the field existed count as version 0 and stay valid until the first change | `auth/__init__.py`, `routes/auth.py` |
-| **Password policy is enforced on the server** (8+ chars, at most 72 bytes) for create, change and reset | bcrypt silently ignores bytes past 72, so longer passwords are rejected rather than truncated | `routes/auth.py` |
-| **Admins can't reset their own password through the reset route** | Changing your own needs the current password, so a hijacked admin session can't silently take the account over | `routes/auth.py` |
-| **Deleting a user never deletes papers or grades** | Assignments are removed and `reviewed_by` is cleared (only with `force`); deactivation is the history-preserving alternative. The last active admin and yourself are protected | `routes/auth.py` |
+| **LDAP decides, the `users` table is a cache** | Tinyauth says who the visitor is (the API forwards their cookie to it, `auth/identity.py`); the API reads the person's groups from LDAP (`auth/directory.py`), creates/updates the cache row matched by uid or case-insensitive email (`auth/sso.py`) and deactivates it when they leave the groups. Grades and assignments point at the row, so history survives offboarding | `auth/` |
+| **People are never deleted by the app**: leaving the LDAP groups deactivates the cache row | Assignments, grades and review history stay attached to it | `auth/sso.py` |
 | **`GraderProvider` template method** | A new backend implements one method (`_attempt`); validation, retry-with-feedback and persistence are shared | `grader/base.py` |
 | **`ClaudeExecutor` protocol** (`LocalExecutor` / `RemoteExecutor`) | Same provider runs the CLI in-process (dev) or in the dedicated container (default) | `grader/claude_cli.py` |
 | **The runner owns the CLI flags** | A leaked runner token can't be used to give Claude shell access; flags are fixed (`build_command`): read-only `Read` tool, confined to the temp dir, no prompts, no session saved | `grader/claude_cli.py`, `claude_runner.py` |
@@ -234,7 +226,7 @@ Uniqueness: one submission per `(exam, student)`, one grade per `(submission, qu
 ```mermaid
 flowchart TB
     subgraph pub["Reachable by users"]
-        X["caddy :5904 (HTTPS, sso) or proxy :8443 (local)"]
+        X["gateway :5904 (HTTPS)"]
     end
     subgraph priv["Private network"]
         W["web"]
@@ -245,7 +237,7 @@ flowchart TB
         D[("db")]
     end
     subgraph secrets["Secrets and who sees them"]
-        S1["JWT_SECRET -> api, worker (shared env block)"]
+        S1["LDAP bind password -> api, worker (shared env block), tinyauth"]
         S2["DB_PASSWORD -> api, worker, db"]
         S3["CLAUDE_RUNNER_TOKEN -> api, worker, claude"]
         S4["Claude login / API key / OAuth token -> claude only"]
@@ -260,21 +252,18 @@ flowchart TB
     A --> C
 ```
 
-- Only the front door is published on the network: the **`caddy`** gateway (sso, HTTPS `:5904`) or the nginx **`proxy`** (local mode, `:8443`).
-  `web`, `api`, `db`, `lldap` and `claude` publish no host port.
-- **Why `Remote-Email` can be trusted (sso):** `web` and `api` publish no port and live on a private network where only `caddy` reaches `web`;
-  Caddy sets the `Remote-*` headers from Tinyauth's answer on every request (`forward_auth` + `copy_headers`). If you ever expose `web` or `api`
-  on a host port, anyone could forge them, so don't (CI checks that sso publishes exactly one port).
+- Only the front door is published on the network: the **gateway** (HTTPS `:5904`). `web`, `api`, `db`, `lldap`, `tinyauth` and `claude` publish no host port (CI checks that exactly one port is published).
+- **Identity is asked of Tinyauth, not read from the request.** The API forwards the visitor's own `Cookie` header to Tinyauth (`GET /api/context/user`) and believes only
+  its answer, cached for a few seconds per cookie. A forged cookie is "not signed in"; a `Remote-Email` header (or any other) is ignored. Earlier versions trusted headers the gateway added,
+  which was safe only because nothing but the gateway could reach `web`; any other container on the private network could have posed as an admin. Now it can't. The gateway's `forward_auth` still
+  keeps signed-out people from reaching the app at all, and the API's own check is the one that decides who is calling.
 - **People can't edit their own identity.** LLDAP lets every user change their own email and display name, but the app keys on the email, so
-  `lldap.<DOMAIN>` is closed to everyone except the user ids in `LLDAP_ADMIN_USERS` (checked against Tinyauth's `Remote-User` after `forward_auth`).
+  `lldap.<DOMAIN>` is closed to everyone except the user ids in `LLDAP_ADMIN_USERS` (checked by the gateway against Tinyauth's `Remote-User` after `forward_auth`; this is the one place the gateway still passes an identity header, to LLDAP's own UI).
   LDAP itself is not published, so the UI is the only write path.
-- **Authorisation is LDAP groups**, re-read every request (cached ~30 s): admins, TAs, or "not enrolled". The app never stores a password in sso mode.
+- **Authorisation is LDAP groups**, re-read every request (cached ~30 s): admins, TAs, or "not enrolled". The app stores no password and has no password login.
 - **WAF:** the OWASP Core Rule Set runs before authentication. Exclusions live in `gateway/Caddyfile` and are narrow: the allowed HTTP methods now include PUT, PATCH and DELETE (the app needs them), the two
   upload routes skip body buffering, and only the free-text JSON fields (rubric text, grade feedback) skip the injection rules; everything else, including
   URLs, headers, cookies and names, is inspected in full (`scripts/waf-probe.py` checks both directions).
-- **Sign-in (`AUTH_MODE=local`):** password, and optionally Google (OpenID Connect, authorization code + PKCE). Google only identifies
-  someone who already has an account; it never creates one. A user with no password (blank, set by an admin) can only
-  use Google.
 - Student work is sent to Anthropic (via Claude) for grading. Telemetry, if enabled, exports usage metrics
   but not prompt text.
 - Untrusted input surfaces: uploaded PDFs/CSV (validated, size-limited, never used as file paths), page

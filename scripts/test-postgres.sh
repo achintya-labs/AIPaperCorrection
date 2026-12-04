@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
 # Runs the Postgres-only tests (api/tests_pg) against a throwaway Postgres container, then removes it.
-# Uses podman if present, else docker. Nothing touches your real database or volumes.
+# Uses podman. Nothing touches your real database or volumes.
 set -eu
 cd "$(dirname "$0")/.."
-RT=$(command -v podman || command -v docker || true)
-[ -n "$RT" ] || { echo "Need podman or docker to start a throwaway Postgres." >&2; exit 1; }
+RT=$(command -v podman || true)
+[ -n "$RT" ] || { echo "Need podman to start a throwaway Postgres." >&2; exit 1; }
 PY="$PWD/.venv/bin/python"
 [ -x "$PY" ] || { echo "No .venv yet. Run ./scripts/setup-dev.sh first." >&2; exit 1; }
 

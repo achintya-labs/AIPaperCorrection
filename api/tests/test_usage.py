@@ -11,7 +11,7 @@ from app.grader import usage
 from app.grader.base import GraderError
 from app.grader.claude_cli import LocalExecutor, RemoteExecutor
 from app.grader.fake import FakeProvider
-from tests.test_auth import client, login  # noqa: F401  (fixture reuse)
+from tests.support import client, login  # noqa: F401  (fixture reuse)
 
 EVENT = {
     "type": "rate_limit_event",

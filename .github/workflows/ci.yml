@@ -98,18 +98,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install podman-compose
+        run: pipx install podman-compose
       - name: docker-compose.yml parses, locally built and with published images
         run: |
           cp .env.example .env
           sed -i 's/^CLAUDE_RUNNER_TOKEN=$/CLAUDE_RUNNER_TOKEN=ci-token/' .env
-          # Both modes: the sso gateway services and the local nginx proxy sit behind compose profiles.
-          docker compose --profile sso --profile local --profile setup --profile migrate config -q
-          docker compose --profile sso config --services | grep -qx caddy
-          docker compose --profile local config --services | grep -qx proxy
-          # sso publishes exactly one host port (the gateway); the app, api and db publish none.
-          [ "$(docker compose --profile sso config | grep -c 'published:')" = 1 ]
+          # The gateway services are always on; only the one-shot containers sit behind compose profiles.
+          podman-compose -p papergrader --profile setup --profile migrate config > /dev/null
+          podman-compose -p papergrader config --services | grep -qx caddy
+          # Every container has a descriptive name, and the data volumes keep their old names (existing installs must find their data).
+          podman-compose -p papergrader config | grep -q 'container_name: papergrader-gateway'
+          podman-compose -p papergrader config | grep -q 'name: papergrader_dbdata'
+          # the gateway publishes exactly one host port; the app, api and db publish none.
+          [ "$(podman-compose -p papergrader config | grep -c '^    ports:')" = 1 ]
           PAPERGRADER_REGISTRY=ghcr.io/example/repo PAPERGRADER_TAG=1.2.3 \
-            docker compose --profile sso config | grep -q 'image: ghcr.io/example/repo/api:1.2.3'
+            podman-compose -p papergrader config | grep -q 'image: ghcr.io/example/repo/api:1.2.3'
       - name: Shell scripts parse
         run: for f in run.sh scripts/*.sh; do sh -n "$f"; done
       - name: Lint the workflows

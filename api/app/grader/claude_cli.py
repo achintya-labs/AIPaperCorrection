@@ -145,7 +145,7 @@ class ExecTimeout(GraderError):
 def _explain(message: str) -> str:
     """Turn known CLI failures into something an admin can act on."""
     if "not logged in" in message.lower():
-        return f"Claude is not logged in. Run ./scripts/claude-login.sh on the server. (CLI said: {message})"
+        return f"Claude is not logged in. Run ./run.sh claude-login on the server. (CLI said: {message})"
     return message
 
 

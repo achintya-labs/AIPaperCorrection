@@ -1,7 +1,7 @@
 # The only service published on the network (HTTPS_PORT, default 5904). Order of handling for the app:
 #   Coraza WAF (OWASP CRS)  ->  Tinyauth forward_auth (login, LDAP / Google)  ->  web
-# Tinyauth sets Remote-User, Remote-Name and Remote-Email on the request that reaches the app; the app trusts them
-# because nothing but this container can reach it (no published ports, private network).
+# The gateway passes no identity headers to the app. The API asks Tinyauth who the visitor is, with the visitor's own session cookie
+# (api/app/auth/identity.py), so nothing the request says about who it is gets believed.
 #
 # Certificates: ./gateway/tls/ is mounted at /etc/caddy/tls. The base domain's sites import `*.caddy` from it; run.sh writes a self-signed
 # certificate there (wildcard.crt, wildcard.key and tls.caddy containing `tls /etc/caddy/tls/wildcard.crt /etc/caddy/tls/wildcard.key`).
@@ -74,7 +74,7 @@ lldap.{$DOMAIN} {
 	# Remote-User, which Tinyauth sets after login and the client cannot; a missing header matches nothing, so it is denied.
 	forward_auth tinyauth:3000 {
 		uri /api/auth/caddy
-		copy_headers Remote-User Remote-Name Remote-Email
+		copy_headers Remote-User
 	}
 
 	@lldap_admin header_regexp Remote-User ^({$LLDAP_ADMIN_USERS:admin})$
@@ -94,9 +94,10 @@ lldap.{$DOMAIN} {
 (paper_grader) {
 	import waf
 
+	# The gateway only lets signed-in people through. It passes no identity on: the API asks Tinyauth who the visitor is, using their own
+	# session cookie, and never believes a header from the request.
 	forward_auth {args[0]}:3000 {
 		uri /api/auth/caddy
-		copy_headers Remote-User Remote-Name Remote-Email
 	}
 
 	# Scans are large; the app enforces the real per-file limit (MAX_UPLOAD_MB). Stream uploads, long timeouts for exports.

@@ -1,12 +1,12 @@
 """One-time migration helper: print the app's existing users as LLDAP bootstrap documents, one JSON object per line.
 
-    python -m app.export_ldap_users            (run.sh does this for you the first time it starts in SSO mode)
+    python -m app.export_ldap_users            (run `./run.sh migrate`, which does this for you)
 
 Writes only to stdout (a summary goes to stderr): run.sh redirects it into ldap-bootstrap/users.jsonl ON THE HOST. The container
 never writes to a bind mount, because rootless Podman maps the host user to a different uid than the one the api runs as, so a
 write into a mounted host folder is refused. Each line is {"id", "email", "displayName", "groups"} for an ACTIVE user, the group
 chosen by role (papergrader_admins / papergrader_tas); the lldap-bootstrap service splits the file into LLDAP user files.
-No passwords: the stored bcrypt hashes can't be imported into LDAP, so people sign in with Google (if whitelisted) or an admin
+No passwords: the stored bcrypt hashes can't be imported into LDAP, so people sign in with Google through Tinyauth (if whitelisted) or an admin
 sets a password in LLDAP. The first SSO request of each person matches their existing users row by email, so their papers and
 grades stay theirs.
 """

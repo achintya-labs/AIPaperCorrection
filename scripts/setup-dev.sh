@@ -28,8 +28,7 @@ fi
 cat <<'MSG'
 
 Next:
-  cp .env.example .env            # then set CLAUDE_RUNNER_TOKEN and JWT_SECRET (openssl rand -hex 32)
-  ./scripts/compose.sh up --build -d
-  ./scripts/claude-login.sh
-  make test                       # the same checks the commit hook and CI run
+  ./run.sh up                     # builds the images from this checkout and starts everything (creates .env on the first run)
+  ./run.sh claude-login
+  ./run.sh dev test               # the same checks the commit hook and CI run
 MSG

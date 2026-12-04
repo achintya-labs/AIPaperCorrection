@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-./scripts/compose.sh exec -T api python - <<'PY'
+./run.sh compose exec -T api python - <<'PY'
 import sys, time
 import fitz
 from app.config import get_settings
@@ -20,7 +20,7 @@ print(f"Provider: {p.name}")
 st = p.status()
 print(f"Status:   {st}")
 if not st.get("ready"):
-    print("FAIL: Claude is not ready. Run ./scripts/claude-login.sh or check ANTHROPIC_API_KEY.", file=sys.stderr)
+    print("FAIL: Claude is not ready. Run ./run.sh claude-login or check ANTHROPIC_API_KEY.", file=sys.stderr)
     sys.exit(1)
 
 doc = fitz.open()

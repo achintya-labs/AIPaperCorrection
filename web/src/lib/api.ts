@@ -38,8 +38,8 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     headers.set("content-type", "application/json");
   }
   const res = await fetch(`/api${path}`, { ...rest, headers });
-  if (res.status === 401 && !path.startsWith("/auth/login")) {
-    window.location.href = "/login";
+  if (res.status === 401) {
+    window.location.reload();  // the gateway shows its sign-in screen for an expired session
     throw new ApiError(401, null, "Session expired");
   }
   if (res.status === 204) return undefined as T;
@@ -62,7 +62,7 @@ export async function apiBlob(path: string, init: RequestInit & { json?: unknown
   }
   const res = await fetch(`/api${path}`, { ...rest, headers });
   if (res.status === 401) {
-    window.location.href = "/login";
+    window.location.reload();
     throw new ApiError(401, null, "Session expired");
   }
   if (!res.ok) {

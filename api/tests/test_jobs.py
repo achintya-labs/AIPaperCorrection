@@ -21,7 +21,7 @@ from app.models import (
     SubmissionStatus,
 )
 from app.storage import LocalStorage
-from tests.test_auth import TestSession, client, engine, login  # noqa: F401  (fixture reuse)
+from tests.support import TestSession, client, engine, login  # noqa: F401  (fixture reuse)
 from tests.test_import import make_pdf
 from tests.test_exams_scoping import make_exam
 

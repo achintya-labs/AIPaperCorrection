@@ -68,7 +68,7 @@ def sync_user(db: Session, entry: DirUser, name_hint: str = "") -> User:
     for attempt in (1, 2):
         user = _find_cached(db, entry)
         if user is None:
-            user = User(email=entry.email, name=entry.name or name_hint, password_hash="", role=entry.role)
+            user = User(email=entry.email, name=entry.name or name_hint, role=entry.role)
             user.ldap_uid = entry.uid
             db.add(user)
             try:

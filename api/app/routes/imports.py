@@ -148,8 +148,8 @@ async def import_submissions(
                 seen.add(sid)
                 sources.append((sid, f.filename or "", data, ""))
 
-    if get_settings().sso:  # TAs named in the CSV may never have signed in: pull the directory into the users cache first
-        await run_in_threadpool(sso.sync_directory, db, directory)
+    # TAs named in the CSV may never have signed in: pull the directory into the users cache first
+    await run_in_threadpool(sso.sync_directory, db, directory)
     users_by_email = {
         u.email.lower(): u
         for u in db.scalars(select(User).where(User.active, User.role == Role.ta))

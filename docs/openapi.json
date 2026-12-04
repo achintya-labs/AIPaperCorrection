@@ -707,24 +707,6 @@
         "title": "ImportResult",
         "type": "object"
       },
-      "LoginIn": {
-        "properties": {
-          "email": {
-            "title": "Email",
-            "type": "string"
-          },
-          "password": {
-            "title": "Password",
-            "type": "string"
-          }
-        },
-        "required": [
-          "email",
-          "password"
-        ],
-        "title": "LoginIn",
-        "type": "object"
-      },
       "Overview": {
         "properties": {
           "auto_bin_width": {
@@ -824,37 +806,6 @@
         "title": "PageOut",
         "type": "object"
       },
-      "PasswordChange": {
-        "properties": {
-          "current_password": {
-            "title": "Current Password",
-            "type": "string"
-          },
-          "new_password": {
-            "title": "New Password",
-            "type": "string"
-          }
-        },
-        "required": [
-          "current_password",
-          "new_password"
-        ],
-        "title": "PasswordChange",
-        "type": "object"
-      },
-      "PasswordReset": {
-        "properties": {
-          "password": {
-            "title": "Password",
-            "type": "string"
-          }
-        },
-        "required": [
-          "password"
-        ],
-        "title": "PasswordReset",
-        "type": "object"
-      },
       "ProposedSplit": {
         "properties": {
           "confidence": {
@@ -892,24 +843,6 @@
           "last_page"
         ],
         "title": "ProposedSplit",
-        "type": "object"
-      },
-      "ProvidersOut": {
-        "properties": {
-          "google": {
-            "title": "Google",
-            "type": "boolean"
-          },
-          "mode": {
-            "default": "local",
-            "title": "Mode",
-            "type": "string"
-          }
-        },
-        "required": [
-          "google"
-        ],
-        "title": "ProvidersOut",
         "type": "object"
       },
       "QuestionIn": {
@@ -1555,10 +1488,6 @@
             "title": "Email",
             "type": "string"
           },
-          "has_password": {
-            "title": "Has Password",
-            "type": "boolean"
-          },
           "id": {
             "title": "Id",
             "type": "integer"
@@ -1589,39 +1518,11 @@
           "name",
           "role",
           "active",
-          "has_password",
           "assigned_papers",
           "reviewed_grades",
           "permissions"
         ],
         "title": "UserAdminOut",
-        "type": "object"
-      },
-      "UserCreate": {
-        "properties": {
-          "email": {
-            "title": "Email",
-            "type": "string"
-          },
-          "name": {
-            "default": "",
-            "title": "Name",
-            "type": "string"
-          },
-          "password": {
-            "title": "Password",
-            "type": "string"
-          },
-          "role": {
-            "$ref": "#/components/schemas/Role",
-            "default": "ta"
-          }
-        },
-        "required": [
-          "email",
-          "password"
-        ],
-        "title": "UserCreate",
         "type": "object"
       },
       "UserOut": {
@@ -1658,44 +1559,6 @@
           "permissions"
         ],
         "title": "UserOut",
-        "type": "object"
-      },
-      "UserUpdate": {
-        "properties": {
-          "active": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active"
-          },
-          "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
-          },
-          "role": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Role"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "title": "UserUpdate",
         "type": "object"
       },
       "ValidationError": {
@@ -1739,198 +1602,9 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/auth/google/callback": {
-      "get": {
-        "description": "Google redirects here. Signs in the existing, active user whose email Google has verified.\nEvery failure redirects to /login?error=... with a generic code (no hint whether an account exists).",
-        "operationId": "google_callback_auth_google_callback_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "code",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Code"
-            }
-          },
-          {
-            "in": "query",
-            "name": "state",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "State"
-            }
-          },
-          {
-            "in": "query",
-            "name": "error",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Error"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "oauth_tx",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Oauth Tx"
-            }
-          }
-        ],
-        "responses": {
-          "302": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Google Callback",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/auth/google/login": {
-      "get": {
-        "description": "Start Google sign-in: sets a short-lived signed cookie and redirects to Google.",
-        "operationId": "google_login_auth_google_login_get",
-        "responses": {
-          "302": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Google Login",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/auth/login": {
-      "post": {
-        "operationId": "login_auth_login_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LoginIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Login",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/auth/logout": {
-      "post": {
-        "operationId": "logout_auth_logout_post",
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Logout",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
     "/auth/me": {
       "get": {
         "operationId": "me_auth_me_get",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -1941,72 +1615,9 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "Me",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/auth/me/password": {
-      "put": {
-        "description": "Change your own password. Every other session of yours is signed out; this one stays signed in.\n\nA wrong current password is a 400, not a 401: the web client treats 401 as \"session expired\".",
-        "operationId": "change_own_password_auth_me_password_put",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PasswordChange"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Change Own Password",
         "tags": [
           "auth"
         ]
@@ -2016,24 +1627,6 @@
       "get": {
         "description": "Active people by name and email only (no activity or account state), so the Papers tab can name the TAs assigned\nto each paper for roles that may see that tab but not manage users.",
         "operationId": "list_people_auth_people_get",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -2048,16 +1641,6 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "List People",
@@ -2066,50 +1649,10 @@
         ]
       }
     },
-    "/auth/providers": {
-      "get": {
-        "description": "Which sign-in methods are configured, so the login page knows whether to show the Google button.",
-        "operationId": "providers_auth_providers_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProvidersOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Providers",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
     "/auth/users": {
       "get": {
-        "description": "Local mode: the users table. SSO mode: the LDAP directory (enrolled users); the cache is synced first so every\nlisted person has an id (for TA assignment) and people who left the groups drop out.",
+        "description": "The LDAP directory (enrolled users). The cache is synced first so every listed person has an id (for TA\nassignment) and people who left the groups drop out.",
         "operationId": "list_users_auth_users_get",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -2124,267 +1667,9 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "List Users",
-        "tags": [
-          "auth"
-        ]
-      },
-      "post": {
-        "operationId": "create_user_auth_users_post",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserCreate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Create User",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/auth/users/{user_id}": {
-      "delete": {
-        "description": "Permanently delete a user. Their paper assignments are removed. If they have reviewed grades the\ndelete is refused (deactivate instead, which keeps the attribution) unless force=true, which keeps\nthe grades but clears who reviewed them.",
-        "operationId": "delete_user_auth_users__user_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "user_id",
-            "required": true,
-            "schema": {
-              "title": "User Id",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "force",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Force",
-              "type": "boolean"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Delete User",
-        "tags": [
-          "auth"
-        ]
-      },
-      "patch": {
-        "description": "Change a user's role, active flag and/or name. Takes effect immediately: the session cookie holds\nonly the user id, and role/active are read from the database on every request.",
-        "operationId": "update_user_auth_users__user_id__patch",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "user_id",
-            "required": true,
-            "schema": {
-              "title": "User Id",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserAdminOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Update User",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/auth/users/{user_id}/password": {
-      "put": {
-        "description": "Admin sets a user's password directly without requiring the current password.\nAll other sessions of that user are signed out; if resetting your own, this session stays signed in.",
-        "operationId": "reset_user_password_auth_users__user_id__password_put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "user_id",
-            "required": true,
-            "schema": {
-              "title": "User Id",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PasswordReset"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Reset User Password",
         "tags": [
           "auth"
         ]
@@ -2393,24 +1678,6 @@
     "/exams": {
       "get": {
         "operationId": "list_exams_exams_get",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -2425,16 +1692,6 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "List Exams",
@@ -2444,24 +1701,6 @@
       },
       "post": {
         "operationId": "create_exam_exams_post",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2523,22 +1762,6 @@
               "title": "Force",
               "type": "boolean"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -2571,22 +1794,6 @@
             "schema": {
               "title": "Exam Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -2639,22 +1846,6 @@
             "schema": {
               "title": "Exam Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -2723,22 +1914,6 @@
               "title": "Raw",
               "type": "boolean"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -2779,22 +1954,6 @@
             "schema": {
               "title": "Exam Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -2848,22 +2007,6 @@
               "title": "Exam Id",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -2908,22 +2051,6 @@
             "schema": {
               "title": "Exam Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -2986,22 +2113,6 @@
               "title": "Split Token",
               "type": "string"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -3043,22 +2154,6 @@
             "schema": {
               "title": "Split Token",
               "type": "string"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -3110,22 +2205,6 @@
             "schema": {
               "title": "Split Token",
               "type": "string"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -3197,22 +2276,6 @@
               "title": "Index",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -3271,22 +2334,6 @@
               "title": "Index",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -3335,22 +2382,6 @@
             "schema": {
               "title": "Split Token",
               "type": "string"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -3414,22 +2445,6 @@
               "description": "Marks per histogram bar; default is chosen from the data",
               "title": "Bin Width"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -3490,22 +2505,6 @@
               ],
               "title": "Bin Width"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -3546,22 +2545,6 @@
             "schema": {
               "title": "Exam Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -3605,22 +2588,6 @@
               "title": "Exam Id",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -3663,22 +2630,6 @@
             "schema": {
               "title": "Exam Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -3731,22 +2682,6 @@
               "title": "Exam Id",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "requestBody": {
@@ -3791,24 +2726,6 @@
       "get": {
         "description": "Is the grading backend usable? (e.g. is Claude logged in?) Shown as a banner to admins.",
         "operationId": "grader_status_grader_status_get",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -3817,16 +2734,6 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "Grader Status",
@@ -3839,24 +2746,6 @@
       "post": {
         "description": "Check the remaining quota now. Sends one tiny Haiku request (through the runner), so it is a POST and the UI\nonly calls it when an admin presses the button.",
         "operationId": "grader_usage_grader_usage_post",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -3867,16 +2756,6 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "Grader Usage",
@@ -3896,22 +2775,6 @@
             "schema": {
               "title": "Grade Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -3972,24 +2835,6 @@
     "/students": {
       "get": {
         "operationId": "list_students_students_get",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -4004,16 +2849,6 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "List Students",
@@ -4023,24 +2858,6 @@
       },
       "post": {
         "operationId": "upsert_students_students_post",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4099,22 +2916,6 @@
             "schema": {
               "title": "Student Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -4206,22 +3007,6 @@
               "title": "Scope",
               "type": "string"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -4260,24 +3045,6 @@
       "put": {
         "description": "Assign TAs to several papers at once: replace each paper's TAs, add to them, or remove from them.",
         "operationId": "assign_selected_submissions_bulk_assignment_put",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4320,24 +3087,6 @@
       "post": {
         "description": "Permanently delete several papers (see DELETE /submissions/{id}). All or nothing: if any is being graded, or\nany holds TA-reviewed grades and force is false, nothing is deleted.",
         "operationId": "delete_selected_submissions_bulk_delete_post",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4380,24 +3129,6 @@
       "post": {
         "description": "Start grading (or regrading) the chosen papers with the latest rubric. Papers already queued or being\ngraded are skipped, and so are papers with TA-reviewed grades unless force=true.",
         "operationId": "grade_selected_submissions_bulk_grade_post",
-        "parameters": [
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4459,22 +3190,6 @@
               "title": "Force",
               "type": "boolean"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -4507,22 +3222,6 @@
             "schema": {
               "title": "Submission Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -4565,22 +3264,6 @@
             "schema": {
               "title": "Submission Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -4634,22 +3317,6 @@
               "title": "Submission Id",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -4691,22 +3358,6 @@
             "schema": {
               "title": "Submission Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -4750,22 +3401,6 @@
             "schema": {
               "title": "Submission Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],
@@ -4816,22 +3451,6 @@
               "title": "Submission Id",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -4873,22 +3492,6 @@
               "title": "Submission Id",
               "type": "integer"
             }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
-            }
           }
         ],
         "responses": {
@@ -4928,22 +3531,6 @@
             "schema": {
               "title": "Submission Id",
               "type": "integer"
-            }
-          },
-          {
-            "in": "cookie",
-            "name": "session",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session"
             }
           }
         ],

@@ -21,8 +21,7 @@ node_modules/
 dist/
 .astro/
 
-# TLS certificate and key for the reverse proxy (local mode) and any custom certificate for the gateway (sso mode)
-certs/
+# the gateway's certificates (self-signed ones made by run.sh, or your own)
 gateway/tls/*
 !gateway/tls/.gitkeep
 
@@ -31,8 +30,9 @@ gateway/sites/*
 !gateway/sites/.gitkeep
 docker-compose.domains.yml
 
-# users exported from an older install for the LDAP bootstrap (contains emails)
+# users exported from an older install for the LDAP bootstrap (contains emails), and the reminder to run ./run.sh migrate
 ldap-bootstrap/
+.migrate-pending
 
 # runtime data (anchored: an unanchored "storage/" also hid the api/app/storage Python package from git,
 # which broke CI with "No module named app.storage")

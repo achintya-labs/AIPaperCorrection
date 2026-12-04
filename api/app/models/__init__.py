@@ -52,13 +52,9 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(255), default="")
-    password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[Role] = mapped_column(Enum(Role), default=Role.ta)
     active: Mapped[bool] = mapped_column(default=True)
-    # Bumped whenever the password changes; session tokens carry the value they were issued under,
-    # so a password change signs out every other session.
-    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # SSO mode: the directory (LDAP) user this row mirrors. The row is then only a cache that grades, assignments and
+    # The directory (LDAP) user this row mirrors. The row is then only a cache that grades, assignments and
     # review history point at; email, name, role and active follow the directory.
     ldap_uid: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
 

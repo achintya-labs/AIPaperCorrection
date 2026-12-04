@@ -2,11 +2,10 @@ import fitz
 import pytest
 
 from app import pdf
-from app.auth import hash_password
 from app.main import app
 from app.models import Role, Submission, SubmissionStatus, User
 from app.storage import LocalStorage, get_storage
-from tests.test_auth import TestSession, client, login  # noqa: F401  (fixture reuse)
+from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 from tests.test_exams_scoping import RUBRIC, make_exam
 
 
@@ -35,7 +34,7 @@ def upload(client, exam_id, files, mapping=None, **form):
 def add_tas(*emails):
     with TestSession() as s:
         for e in emails:
-            s.add(User(email=e, password_hash=hash_password("pw"), role=Role.ta))
+            s.add(User(email=e, role=Role.ta))
         s.commit()
 
 
@@ -158,7 +157,7 @@ def test_auto_split_propose_preview_and_commit(client, storage):
     from app.config import Settings
     from app.grader.fake import FakeProvider
     from app.jobs import worker
-    from tests.test_auth import TestSession
+    from tests.support import TestSession
 
     exam_id = make_exam(client)
     tas = client.get("/auth/users").json()
@@ -257,7 +256,7 @@ def test_auto_split_retry_after_failure(client, storage):
     from app.grader.base import GraderError, GraderProvider
     from app.grader.fake import FakeProvider
     from app.jobs import worker
-    from tests.test_auth import TestSession
+    from tests.support import TestSession
 
     class FailSplit(GraderProvider):
         name = "fail"
@@ -295,7 +294,7 @@ def test_auto_split_with_a_roll_number_roster(client, storage):
     from app.config import Settings
     from app.grader.fake import FakeProvider
     from app.jobs import worker
-    from tests.test_auth import TestSession
+    from tests.support import TestSession
 
     exam_id = make_exam(client)
     # one column, no header, with a blank line and padding spaces
@@ -314,7 +313,7 @@ def test_auto_split_roster_with_names_fills_the_names(client, storage):
     from app.config import Settings
     from app.grader.fake import FakeProvider
     from app.jobs import worker
-    from tests.test_auth import TestSession
+    from tests.support import TestSession
 
     exam_id = make_exam(client)
     # BOM + header + two columns, one person without a name

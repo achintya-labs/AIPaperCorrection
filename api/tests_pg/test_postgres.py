@@ -5,10 +5,12 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select
 
-from app.auth import hash_password
+from app.auth.directory import DirUser, get_directory
+from app.auth.identity import Identity, get_identity
 from app.db import SessionLocal, engine
 from app.jobs import queue
 from app.main import app
@@ -23,15 +25,36 @@ pytestmark = pytest.mark.postgres
 
 def make_user(email, role=Role.ta):
     with SessionLocal() as s:
-        u = User(email=email, password_hash=hash_password("password-1234"), role=role)
+        u = User(email=email, role=role)
         s.add(u)
         s.commit()
         return u.id
 
 
+class _TableDirectory:
+    """Stands in for LDAP: anyone active in the users table is enrolled with their stored role."""
+
+    def find(self, email):
+        with SessionLocal() as s:
+            u = s.scalar(select(User).where(User.email == email, User.active))
+        return DirUser(email.split("@")[0], u.email.lower(), u.name, u.role) if u else None
+
+    def members(self):
+        with SessionLocal() as s:
+            return [DirUser(u.email.split("@")[0], u.email.lower(), u.name, u.role) for u in s.scalars(select(User).where(User.active))]
+
+
+def _fake_identity(request: Request) -> Identity:
+    return Identity(email=request.headers["x-test-email"], name="")
+
+
 def signed_in(email):
+    """A client acting as this person (Tinyauth's answer is faked, the directory is the users table)."""
+    app.dependency_overrides[get_identity] = _fake_identity
+    app.dependency_overrides[get_directory] = _TableDirectory
     c = TestClient(app)
-    assert c.post("/auth/login", json={"email": email, "password": "password-1234"}).status_code == 200
+    c.headers["X-Test-Email"] = email
+    assert c.get("/auth/me").status_code == 200
     return c
 
 
@@ -117,16 +140,6 @@ def test_skip_locked_never_hands_one_job_to_two_workers():
     with SessionLocal() as s:
         assert s.scalar(select(func.count()).select_from(Submission).where(Submission.status == SubmissionStatus.grading)) == 60
         assert s.scalar(select(func.count()).select_from(Submission).where(Submission.claimed_by.is_(None))) == 0
-
-
-def test_role_changes_use_row_locks_and_keep_an_admin():
-    a, b = make_user("a@x.io", Role.admin), make_user("b@x.io", Role.admin)
-    ca = signed_in("a@x.io")
-    assert ca.patch(f"/auth/users/{b}", json={"role": "ta"}).status_code == 200  # SELECT ... FOR UPDATE on admins
-    assert ca.patch(f"/auth/users/{a}", json={"role": "ta"}).status_code == 409  # can't demote yourself
-    assert ca.delete(f"/auth/users/{b}").status_code == 204
-    with SessionLocal() as s:
-        assert [u.email for u in s.scalars(select(User))] == ["a@x.io"]
 
 
 def test_deleting_papers_and_exams_satisfies_every_foreign_key(tmp_path):

@@ -1,0 +1,73 @@
+"""Who is making this request? Ask Tinyauth, with the visitor's own session cookie.
+
+The API never trusts identity headers from the request. It forwards the browser's Cookie header to Tinyauth
+(GET /api/context/user) and believes only Tinyauth's answer. A forged or expired cookie comes back "not authenticated".
+Anything else on the private network that sends a made-up header gets nothing from this.
+
+Each domain has its own Tinyauth instance (its own cookie), so the instance is picked from the forwarded host.
+"""
+
+import hashlib
+import time
+from dataclasses import dataclass
+
+import httpx
+from fastapi import HTTPException, Request, status
+
+from app.config import get_settings
+
+
+@dataclass(frozen=True)
+class Identity:
+    email: str
+    name: str
+
+
+_cache: dict[str, tuple[float, Identity | None]] = {}
+_CACHE_MAX = 2000
+
+
+def _instance_for(host: str) -> str:
+    s = get_settings()
+    host = host.split(",")[0].strip().lower()
+    for pair in filter(None, (p.strip() for p in s.tinyauth_instances.split(","))):
+        h, _, url = pair.partition("=")
+        if h.strip().lower() == host and url.strip():
+            return url.strip().rstrip("/")
+    return s.tinyauth_url.rstrip("/")
+
+
+def _ask_tinyauth(base: str, cookie: str) -> Identity | None:
+    try:
+        r = httpx.get(f"{base}/api/context/user", headers={"Cookie": cookie}, timeout=5.0)
+        r.raise_for_status()
+        auth = r.json().get("auth") or {}
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The sign-in service is unavailable") from e
+    email = str(auth.get("email") or "").strip()
+    if not auth.get("authenticated") or not email:
+        return None
+    return Identity(email=email, name=str(auth.get("name") or "").strip())
+
+
+def get_identity(request: Request) -> Identity:
+    """FastAPI dependency (tests override it). 401 when not signed in, 503 when Tinyauth can't be reached."""
+    cookie = request.headers.get("cookie", "")
+    if not cookie:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    base = _instance_for(host)
+    key = hashlib.sha256(f"{base}\0{cookie}".encode()).hexdigest()
+    now = time.monotonic()
+    hit = _cache.get(key)
+    if hit and hit[0] > now:
+        who = hit[1]
+    else:
+        who = _ask_tinyauth(base, cookie)
+        if len(_cache) >= _CACHE_MAX:
+            _cache.clear()
+        # Short on purpose: signing out or being removed takes effect within a few seconds.
+        _cache[key] = (now + get_settings().tinyauth_cache_seconds, who)
+    if who is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    return who

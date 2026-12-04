@@ -1,57 +1,44 @@
 #!/usr/bin/env sh
-# Paper Grader launcher. Podman + podman-compose only.
+# Paper Grader: the one script that installs, runs and updates it. Podman + podman-compose only (installed for you if missing).
+# Run it from the folder it lives in. Everything it needs is stored in .env there.
 #
-# Use run.sh, not a bare `podman-compose`: run.sh adds the project name and the --profile for your AUTH_MODE (a bare call without a profile
-# starts only db, claude, api, worker and web: no gateway, no published port, nothing reachable), builds or pulls the images, makes the
-# certificate and runs the one-time user-directory setup first.
-#
-#   ./run.sh up        start (or recreate) everything:            podman-compose up -d --force-recreate
-#   ./run.sh down      stop and remove the containers:            podman-compose down
-#   ./run.sh restart   down, then up
-#   ./run.sh pull      download the latest images:                podman-compose pull
-#   ./run.sh pullup    down, pull, up: update to the latest release
-#   ./run.sh status | logs [service] | login | env
-#   ./run.sh compose ARGS...   run podman-compose for this project with the right profile (exec, ps, build ...): the release bundle
-#                              has no scripts/compose.sh, so this is the way to e.g. ./run.sh compose exec -T db pg_dump -U grader grader
+#   ./run.sh up                start (or recreate) everything; the first run creates .env with fresh random secrets
+#   ./run.sh down              stop and remove the containers (your data is kept)
+#   ./run.sh restart           down, then up
+#   ./run.sh status            show the containers
+#   ./run.sh logs [service]    follow the logs (api, worker, web, claude, gateway, sso, directory, database)
+#   ./run.sh update [VERSION]  install the newest release (or a given one), then restart. A release's run.sh and its images always
+#                              match: update downloads both. --check only says whether a newer release exists.
+#   ./run.sh claude-login      sign Claude in, once (also: claude-status, claude-logout, claude-token)
+#   ./run.sh domains [list | add D | remove D | set A,B]   serve the app on more, unrelated domains (D may end in :port)
+#   ./run.sh migrate           ONLY for installs that used the old password login: copy their users into the new user directory
 #   ./run.sh caddy FILE        put a new Caddyfile into the running gateway and reload it (--show prints the live one, --revert undoes)
-#   ./run.sh migrate   sso, MANUAL and never part of `up`: copy the app's existing users into LLDAP (no passwords).
-#                            export-users does just the export (writes ldap-bootstrap/users.jsonl).
+#   ./run.sh compose ARGS...   run podman-compose for this project (exec, ps, build ...), e.g. ./run.sh compose exec -T db pg_dump -U grader grader
+#   ./run.sh version
+#   ./run.sh dev setup|test|test-api|test-web|test-pg|test-claude|lint|rebuild    developers, in a git checkout only
 #
-# Sign-in (AUTH_MODE in .env, default sso):
-#   sso    a gateway (Caddy + Coraza WAF + Tinyauth, users in LLDAP on Postgres) signs people in and is the ONLY thing
-#          published on the network: https://<DOMAIN>:<HTTPS_PORT> (default port 5904). Roles come from LDAP groups.
-#   local  the app's own password / Google sign-in behind the nginx HTTPS proxy (development, break-glass).
+# First run (every option is optional and is stored in .env, so later runs need none of them):
+#   ./run.sh up --domain lan.internal --admin-email me@example.edu
+#   --domain D          base domain: the app is at D itself, the sign-in portal at auth.D, user management at lldap.D
+#   --https-port P      the one published HTTPS port (default 5904; rootless podman can't bind below 1024)
+#   --admin-email E     the first admin's email
 #
-# First run (all options are optional and are stored in .env, so later runs need none of them):
-#   ./run.sh --domain lan.internal --admin-email me@example.edu                  (sso)
-#   ./run.sh --auth-mode local --host grader.example.edu --admin-email me@...    (local)
-#   --domain D               sso: base domain; the app is at D itself, the login portal auth.D, user admin lldap.D
-#   --extra-domains A,B      sso: more, unrelated domains that serve the same app (stored as EXTRA_DOMAINS in .env). Each gets its own
-#                            login portal auth.X (its own Tinyauth), because one login can't span unrelated domains. "" removes them.
-#   --auth-mode M            sso (default) or local
-#   --host H                 local: name or IP people will browse to (repeatable)
-#   --admin-email E          first admin's email
-#   --https-port P           HTTPS port (sso default 5904, local default 8443; rootless can't bind below 1024)
-#
-# On up/restart of a release it also asks GitHub (3 s timeout, silent on any failure) for the newest release and tells
-# you if the image you have is older; update with ./run.sh pullup.
+# Sign-in is a gateway (Caddy + Coraza WAF + Tinyauth, people stored in LLDAP on Postgres): the only thing published on the network
+# is https://<DOMAIN>:<HTTPS_PORT>. Who may enter, and as what, comes from LLDAP groups. There is no password login in the app itself.
 #
 # What it does for you, in order:
 #   1. checks that podman is installed and that your user has subuid/subgid ranges (rootless needs them);
-#   2. uses podman-compose if it is already installed; otherwise looks for Python 3.14 (warns and carries on with
-#      python3 if it is missing), makes ./.venv and installs podman-compose into it;
-#   3. uses ./.env if it exists, otherwise creates it with fresh random secrets (local mode also a self-signed certificate);
-#   Moving the users of an older install into LDAP is never automatic: run ./run.sh migrate yourself (docs/how-it-runs.md).
-# Re-running never overwrites an existing .env or certificate. To start over, delete them.
+#   2. uses podman-compose if it is installed; otherwise makes ./.venv and installs podman-compose into it;
+#   3. uses ./.env if it exists, otherwise creates it with fresh random secrets, then brings an older .env up to date.
+# Re-running never overwrites an existing .env or certificate. To start over, delete them (and the volumes, see docs/how-it-runs.md).
 #
-# A release bundle has no source (no ./api), and its docker-compose.yml points at the published "latest" images, so
-# they are pulled. In a git checkout the images are built locally the first time.
+# A release bundle has no source (no ./api): its docker-compose.yml names the images of exactly this version, which are pulled.
+# In a git checkout the images are built locally.
 set -eu
 cd "$(dirname "$0")"
 
 # Baked in by the release workflow (it rewrites this line in the bundle); "dev" in a git checkout.
 VERSION=dev
-echo "Paper Grader $VERSION"
 
 die() { echo "run.sh: $*" >&2; exit 1; }
 warn() { echo "run.sh: warning: $*" >&2; }
@@ -60,32 +47,144 @@ rand_hex() {
   else head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
 }
 
-# ---------------------------------------------------------------- options
-HOSTS=""; ADMIN_EMAIL=""; HTTPS_PORT_ARG=""; DOMAIN_ARG=""; AUTHMODE_ARG=""; EXTRA_ARG=""; EXTRA_SET=0
+# ---------------------------------------------------------------- options and commands
+DOMAIN_ARG=""; ADMIN_EMAIL=""; HTTPS_PORT_ARG=""
 CMD=""; REST=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --host) [ $# -ge 2 ] || die "--host needs a value"; HOSTS="$HOSTS $2"; shift 2 ;;
     --admin-email) [ $# -ge 2 ] || die "--admin-email needs a value"; ADMIN_EMAIL=$2; shift 2 ;;
     --https-port) [ $# -ge 2 ] || die "--https-port needs a value"; HTTPS_PORT_ARG=$2; shift 2 ;;
     --domain) [ $# -ge 2 ] || die "--domain needs a value"; DOMAIN_ARG=$2; shift 2 ;;
-    --extra-domains) [ $# -ge 2 ] || die "--extra-domains needs a value (a comma-separated list, or \"\" to remove them)"; EXTRA_ARG=$2; EXTRA_SET=1; shift 2 ;;
-    --auth-mode) [ $# -ge 2 ] || die "--auth-mode needs sso or local"; AUTHMODE_ARG=$2; shift 2 ;;
+    --extra-domains) die "--extra-domains is now a command: ./run.sh domains set A,B   (or: domains add D, domains remove D, domains list)" ;;
+    --auth-mode|--host) die "$1 is gone: the app's own password login (AUTH_MODE=local) was removed. Sign-in is the gateway now. If this install used passwords, run ./run.sh migrate once." ;;
     -h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
-    -*) die "unknown option $1 (see ./run.sh --help)" ;;
+    -*) if [ -n "$CMD" ]; then REST="$REST $1"; shift   # a flag that belongs to the command (update --check)
+        else die "unknown option $1 (see ./run.sh --help)"; fi ;;
     *) if [ -z "$CMD" ]; then
          CMD=$1; shift
-         case "$CMD" in compose|caddy) break ;; esac   # everything after these belongs to them, flags included: "$@" keeps it intact
+         case "$CMD" in compose|caddy|dev|domains) break ;; esac   # everything after these belongs to them, flags included: "$@" keeps it intact
        else REST="$REST $1"; shift; fi ;;
   esac
 done
 CMD=${CMD:-up}
 case "$CMD" in
-  up|down|restart|pull|pullup|status|logs|login|env|export-users|migrate|compose|caddy) ;;
-  *) die "unknown command '$CMD' (up, down, restart, pull, pullup, status, logs, login, env, export-users, migrate, compose, caddy)" ;;
+  up|down|restart|status|logs|update|migrate|claude-login|claude-status|claude-logout|claude-token|domains|compose|caddy|dev|version|help) ;;
+  pull|pullup) die "'$CMD' was replaced by: ./run.sh update   (it downloads the newest release's run.sh and images together, then restarts)" ;;
+  login) die "'login' was renamed: ./run.sh claude-login" ;;
+  export-users) die "'export-users' is part of: ./run.sh migrate" ;;
+  env) die "'env' was removed: ./run.sh status shows the containers, and the settings are in .env" ;;
+  *) die "unknown command '$CMD' (see ./run.sh --help)" ;;
 esac
-case "$AUTHMODE_ARG" in ""|sso|local) ;; *) die "--auth-mode must be sso or local" ;; esac
+[ "$CMD" != help ] || exec "$0" --help
+if [ "$CMD" = version ]; then echo "Paper Grader $VERSION"; exit 0; fi
+case "$CMD" in dev|update) ;; *) echo "Paper Grader $VERSION" ;; esac
 
+# A release bundle has no source tree: its compose file names the images of this exact version, which are pulled.
+PUBLISHED=0
+[ -d api ] || PUBLISHED=1
+setenv() { # setenv KEY VALUE  (replace the line, or append)
+  case "$2" in *'|'*|*'
+'*) die "value for $1 contains a character that is not allowed" ;; esac
+  if grep -q "^$1=" .env 2>/dev/null; then
+    tmp=$(mktemp); sed "s|^$1=.*|$1=$2|" .env > "$tmp" && cat "$tmp" > .env; rm -f "$tmp"
+  else
+    # An .env whose last line has no newline (older copies of .env.example) would get the new key glued onto it.
+    [ ! -s .env ] || [ -z "$(tail -c1 .env)" ] || echo >> .env
+    printf '%s=%s\n' "$1" "$2" >> .env
+  fi
+}
+env_get() { sed -n "s/^$1=//p" .env 2>/dev/null | head -1; }
+
+setenv_missing() { [ -n "$(env_get "$1")" ] || setenv "$1" "$2"; }
+envdel() { # envdel KEY...  (remove the lines of keys that no longer exist)
+  [ -f .env ] || return 0
+  for k in "$@"; do
+    grep -q "^$k=" .env || continue
+    tmp=$(mktemp); grep -v "^$k=" .env > "$tmp" || true; cat "$tmp" > .env; rm -f "$tmp"
+  done
+}
+
+# ---------------------------------------------------------------- update
+fetch() { # fetch URL [SECONDS]: print the body; best effort
+  if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 5 --max-time "${2:-30}" "$1" 2>/dev/null
+  elif command -v wget >/dev/null 2>&1; then wget -qO- -T "${2:-30}" -t 1 "$1" 2>/dev/null
+  else return 1; fi
+}
+release_repo() { # owner/repo of the published images, from the bundle's compose file
+  registry=$(sed -n 's/.*image: \${PAPERGRADER_REGISTRY:-\([^}]*\)}\/api:.*/\1/p' docker-compose.yml | head -1)
+  case "$registry" in ghcr.io/*) printf '%s' "${registry#ghcr.io/}" ;; esac
+}
+latest_release() { # latest_release OWNER/REPO [SECONDS]: the newest release tag, or nothing
+  t=$(fetch "https://api.github.com/repos/$1/releases/latest" "${2:-30}" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+  [ -n "$t" ] || t=$(fetch "https://api.github.com/repos/$1/releases?per_page=1" "${2:-30}" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+  printf '%s' "$t"
+}
+# Is a newer release out? Best effort and quiet: offline, private repo or slow network say nothing.
+check_update() {
+  [ "$PUBLISHED" = 1 ] && [ "$VERSION" != dev ] || return 0
+  repo=$(release_repo); [ -n "$repo" ] || return 0
+  latest=$(latest_release "$repo" 3); [ -n "$latest" ] || return 0
+  [ "${latest#v}" != "${VERSION#v}" ] || return 0
+  [ "$(printf '%s\n%s\n' "${VERSION#v}" "${latest#v}" | sort -V | tail -1)" = "${latest#v}" ] || return 0
+  echo "A new version is available: $latest (this is $VERSION). Update with:  ./run.sh update"
+  echo
+}
+# Replace this install's run.sh and compose file with another release's. The images are named by that compose file, so a release's
+# run.sh and its images are always the same version. .env, certificates and data are never touched.
+do_update() {
+  [ "$PUBLISHED" = 1 ] || die "update is for release bundles. This is a git checkout: git pull, then ./run.sh up"
+  [ "$VERSION" != dev ] || die "this run.sh has no version (it is not from a release); download a release bundle instead"
+  check=0; want=""
+  for a in $REST; do case "$a" in --check) check=1 ;; -*) die "unknown option $a (usage: ./run.sh update [--check] [VERSION])" ;; *) want=$a ;; esac; done
+  repo=$(release_repo); [ -n "$repo" ] || die "can't tell where this release came from (no ghcr.io image in docker-compose.yml)"
+  tag=$want; [ -n "$tag" ] || tag=$(latest_release "$repo")
+  [ -n "$tag" ] || die "could not find the latest release of $repo (offline?)"
+  case "$tag" in v*) ;; [0-9]*) tag=v$tag ;; esac
+  case "$tag" in *[!A-Za-z0-9._-]*) die "'$tag' is not a release name" ;; esac
+  if [ "$tag" = "$VERSION" ]; then echo "Already on $VERSION."; return 0; fi
+  if [ "$check" = 1 ]; then echo "$tag is available (this is $VERSION). Update with:  ./run.sh update"; return 0; fi
+  if [ "$(printf '%s\n%s\n' "${VERSION#v}" "${tag#v}" | sort -V | tail -1)" = "${VERSION#v}" ]; then
+    warn "$tag is OLDER than $VERSION. Releases migrate the database forward only; an older release may not start on data an newer one has changed."
+  fi
+  echo "Updating $VERSION -> $tag ..."
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/papergrader-update.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  fetch "https://github.com/$repo/releases/download/$tag/papergrader-$tag.tar.gz" 300 > "$tmp/bundle.tar.gz" && [ -s "$tmp/bundle.tar.gz" ] \
+    || die "could not download release $tag of $repo (no such release, or offline)"
+  tar -tzf "$tmp/bundle.tar.gz" | grep -qv "^papergrader-$tag/" && die "the bundle has unexpected paths; refusing to extract it"
+  tar -tzf "$tmp/bundle.tar.gz" | grep -q '\.\./' && die "the bundle has unexpected paths; refusing to extract it"
+  mkdir "$tmp/x" && tar -xzf "$tmp/bundle.tar.gz" -C "$tmp/x" || die "could not unpack the bundle"
+  new="$tmp/x/papergrader-$tag"
+  [ -f "$new/run.sh" ] && [ -f "$new/docker-compose.yml" ] || die "the bundle is missing run.sh or docker-compose.yml"
+  grep -qx "VERSION=$tag" "$new/run.sh" || die "the bundle's run.sh is not version $tag"
+  # Every other file first, then run.sh last, as a new file moved into place (a shell reads its script as it runs: overwriting this
+  # one in place would corrupt the run in progress).
+  ( cd "$new" && find . -type f ! -name run.sh ) | while IFS= read -r f; do
+    mkdir -p "$(dirname "$f")"; cp "$new/$f" "$f"
+  done
+  cp "$new/run.sh" run.sh.new && chmod 755 run.sh.new && mv run.sh.new run.sh
+  trap - EXIT; rm -rf "$tmp"
+  echo "Installed $tag. Restarting on it ..."
+  echo
+  exec ./run.sh up
+}
+case "$CMD" in
+  update) do_update; exit 0 ;;
+  dev) # developers, in a git checkout
+       [ "$PUBLISHED" = 0 ] || die "dev commands need a git checkout"
+       case "${1:-}" in
+         setup) exec ./scripts/setup-dev.sh ;;
+         test) exec ./scripts/precommit.sh --all ;;
+         test-api) cd api && exec ../.venv/bin/python -m pytest ;;
+         test-web) cd web && npm test && npx astro sync && exec npx tsc --noEmit ;;
+         test-pg) exec ./scripts/test-postgres.sh ;;
+         test-claude) exec ./scripts/test-claude.sh ;;
+         lint) exec .venv/bin/actionlint ;;
+         rebuild|"") ;;  # needs the stack: below
+         *) die "usage: ./run.sh dev setup|test|test-api|test-web|test-pg|test-claude|lint|rebuild" ;;
+       esac
+       [ "${1:-}" = rebuild ] || die "usage: ./run.sh dev setup|test|test-api|test-web|test-pg|test-claude|lint|rebuild" ;;
+esac
 # ---------------------------------------------------------------- 1. podman, subuid/subgid
 command -v podman >/dev/null 2>&1 || die "podman is not installed. Install it first:
     Fedora/RHEL:    sudo dnf install podman
@@ -125,34 +224,14 @@ else
   ./.venv/bin/pip install --quiet --disable-pip-version-check podman-compose || die "could not install podman-compose into ./.venv (no network?)"
   PC=$PWD/.venv/bin/podman-compose
 fi
-AUTH_MODE=sso  # set for real once .env exists (below)
+
 COMPOSE_FILES=""  # becomes "-f docker-compose.yml -f docker-compose.domains.yml" when there are extra domains (render_domains)
 # shellcheck disable=SC2086
-compose() { "$PC" -p papergrader $COMPOSE_FILES --profile "$AUTH_MODE" "$@"; }
-compose_setup() { "$PC" -p papergrader --profile sso --profile setup "$@"; }  # the one-shot setup containers (run --rm)
+compose() { "$PC" -p papergrader $COMPOSE_FILES "$@"; }
+compose_profile() { p=$1; shift; "$PC" -p papergrader $COMPOSE_FILES --profile "$p" "$@"; }  # the one-shot containers (setup, migrate)
 
-# A release bundle has no source tree: its compose file names the published "latest" images, which are pulled.
-PUBLISHED=0
-[ -d api ] || PUBLISHED=1
-
-# ---------------------------------------------------------------- 3. .env and certificate
-setenv() { # setenv KEY VALUE  (replace the line, or append)
-  case "$2" in *'|'*|*'
-'*) die "value for $1 contains a character that is not allowed" ;; esac
-  if grep -q "^$1=" .env 2>/dev/null; then
-    tmp=$(mktemp); sed "s|^$1=.*|$1=$2|" .env > "$tmp" && cat "$tmp" > .env; rm -f "$tmp"
-  else
-    # An .env whose last line has no newline (older copies of .env.example) would get the new key glued onto it.
-    [ ! -s .env ] || [ -z "$(tail -c1 .env)" ] || echo >> .env
-    printf '%s=%s\n' "$1" "$2" >> .env
-  fi
-}
-env_get() { sed -n "s/^$1=//p" .env 2>/dev/null | head -1; }
-
-setenv_missing() { [ -n "$(env_get "$1")" ] || setenv "$1" "$2"; }
-
-# The values sso mode needs. On a new .env everything is generated; on an existing one only what is missing is added,
-# so an install made before sso existed upgrades in place (its secrets, users and data are untouched).
+# ---------------------------------------------------------------- .env
+# The values the gateway needs. On a new .env everything is generated; on an existing one only what is missing is added.
 ensure_sso_env() { # ensure_sso_env DOMAIN PORT
   domain=$1; port=$2
   setenv DOMAIN "$domain"
@@ -165,8 +244,6 @@ ensure_sso_env() { # ensure_sso_env DOMAIN PORT
   fi
   d=$(env_get DOMAIN)
   setenv HTTPS_PORT "$port"
-  setenv COOKIE_SECURE true
-  setenv PUBLIC_BASE_URL "https://$d:$port"
   setenv_missing ALLOWED_HOSTS "localhost,127.0.0.1"
   case ",$(env_get ALLOWED_HOSTS)," in *",$d,"*) ;; *) setenv ALLOWED_HOSTS "$(env_get ALLOWED_HOSTS),$d" ;; esac
   setenv LOGOUT_URL "https://auth.$d:$port/logout"
@@ -176,78 +253,50 @@ ensure_sso_env() { # ensure_sso_env DOMAIN PORT
 CREATED_ENV=0; NEW_LLDAP_ADMIN=0
 make_env() {
   [ -f .env.example ] || die ".env.example is missing next to run.sh"
-  mode=${AUTHMODE_ARG:-sso}
   admin_email=${ADMIN_EMAIL:-admin@example.com}
   umask 077
   cp .env.example .env
   chmod 600 .env
-  setenv AUTH_MODE "$mode"
-  setenv JWT_SECRET "$(rand_hex 32)"
   setenv CLAUDE_RUNNER_TOKEN "$(rand_hex 32)"
   setenv DB_PASSWORD "$(rand_hex 16)"
   setenv BOOTSTRAP_ADMIN_EMAIL "$admin_email"
+  ensure_sso_env "${DOMAIN_ARG:-lan.internal}" "${HTTPS_PORT_ARG:-5904}"
   echo "Created .env with new random secrets (mode 600)."
-  if [ "$mode" = sso ]; then
-    setenv BOOTSTRAP_ADMIN_PASSWORD ""
-    ensure_sso_env "${DOMAIN_ARG:-lan.internal}" "${HTTPS_PORT_ARG:-5904}"
-    echo "  First admin:  user 'admin' ($admin_email)   password: $(env_get LLDAP_ADMIN_PASSWORD)   <- also in .env as LLDAP_ADMIN_PASSWORD"
-  else
-    : "${HOSTS:=localhost 127.0.0.1}"
-    first=$(printf '%s' "$HOSTS" | awk '{print $1}')
-    port=${HTTPS_PORT_ARG:-8443}
-    admin_pw=$(rand_hex 9)
-    setenv BOOTSTRAP_ADMIN_PASSWORD "$admin_pw"
-    setenv ALLOWED_HOSTS "localhost,127.0.0.1$(for h in $HOSTS; do case $h in localhost|127.0.0.1) ;; *) printf ',%s' "$h" ;; esac; done)"
-    setenv HTTPS_PORT "$port"
-    setenv COOKIE_SECURE true
-    setenv PUBLIC_BASE_URL "https://$first:$port"
-    echo "  First admin:  $admin_email   password: $admin_pw   <- shown once; change it after signing in"
-  fi
+  echo "  First admin:  user 'admin' ($admin_email)   password: $(env_get LLDAP_ADMIN_PASSWORD)   <- also in .env as LLDAP_ADMIN_PASSWORD"
   CREATED_ENV=1
-}
-
-make_cert() {
-  if [ ! -f certs/tls.crt ] || [ ! -f certs/tls.key ]; then
-    command -v openssl >/dev/null 2>&1 || die "openssl is needed once to make the self-signed certificate. Install it, or put your own certs/tls.crt and certs/tls.key in place."
-    # shellcheck disable=SC2086
-    ./scripts/make-cert.sh ${HOSTS:-}
-  fi
 }
 
 [ -f .env ] || make_env
 
-# Which sign-in mode runs. An .env from before sso existed has no AUTH_MODE: it is upgraded to sso (the default) in place.
-if [ -n "$AUTHMODE_ARG" ] && [ "$(env_get AUTH_MODE)" != "$AUTHMODE_ARG" ] && [ "$CREATED_ENV" = 0 ]; then
-  setenv AUTH_MODE "$AUTHMODE_ARG"; echo "AUTH_MODE is now $AUTHMODE_ARG."
-elif [ -z "$(env_get AUTH_MODE)" ]; then
-  setenv AUTH_MODE sso; echo "No AUTH_MODE in .env: switching this install to single sign-on (set AUTH_MODE=local to keep passwords)."
-fi
-AUTH_MODE=$(env_get AUTH_MODE)
-case "$AUTH_MODE" in sso|local) ;; *) die "AUTH_MODE in .env must be sso or local (found '$AUTH_MODE')" ;; esac
-# Keep COMPOSE_PROFILES equal to AUTH_MODE: podman-compose (and docker compose) read it from .env, so even a bare `podman-compose up` starts the
-# right services instead of silently leaving out the gateway.
-[ "$(env_get COMPOSE_PROFILES)" = "$AUTH_MODE" ] || setenv COMPOSE_PROFILES "$AUTH_MODE"
-if [ "$AUTH_MODE" = sso ] && [ "$CREATED_ENV" = 0 ] && { [ -z "$(env_get LLDAP_JWT_SECRET)" ] || [ -n "$DOMAIN_ARG$HTTPS_PORT_ARG" ]; }; then
-  # Upgrading an older install (no gateway secrets yet) or an explicit --domain/--https-port: (re)write the sso settings.
-  if [ -z "$(env_get LLDAP_JWT_SECRET)" ]; then d=${DOMAIN_ARG:-lan.internal}; p=${HTTPS_PORT_ARG:-5904}
-  else d=${DOMAIN_ARG:-$(env_get DOMAIN)}; p=${HTTPS_PORT_ARG:-$(env_get HTTPS_PORT)}; fi
-  ensure_sso_env "$d" "$p"
-  [ "$NEW_LLDAP_ADMIN" = 0 ] || echo "  LDAP admin:  user 'admin'   password: $(env_get LLDAP_ADMIN_PASSWORD)   <- also in .env as LLDAP_ADMIN_PASSWORD"
-fi
-
-# The app used to be served at app.<DOMAIN>; it now lives at <DOMAIN> itself. Bring an older sso .env along (idempotent).
-if [ "$AUTH_MODE" = sso ] && [ "$CREATED_ENV" = 0 ] && [ -n "$(env_get DOMAIN)" ]; then
-  d=$(env_get DOMAIN); p=$(env_get HTTPS_PORT)
-  case ",$(env_get ALLOWED_HOSTS)," in *",$d,"*) ;; *) setenv ALLOWED_HOSTS "$(env_get ALLOWED_HOSTS),$d" ;; esac
-  [ "$(env_get PUBLIC_BASE_URL)" != "https://app.$d:$p" ] || setenv PUBLIC_BASE_URL "https://$d:$p"
-fi
-
+# Bring an .env from an earlier version up to date (idempotent; it only ever removes settings that nothing reads any more).
+#  - An install that used the app's own password login (AUTH_MODE=local, or from before single sign-on existed) has no user directory
+#    yet: it gets the gateway's settings, and a reminder (.migrate-pending) to run ./run.sh migrate, which is never automatic.
+#  - AUTH_MODE, COMPOSE_PROFILES, JWT_*, COOKIE_SECURE, BOOTSTRAP_ADMIN_PASSWORD and PUBLIC_BASE_URL went away with the old login.
+#  - A release bundle's images are named by its compose file (the version is locked to this run.sh): a hand-set tag would break that.
+upgrade_env() {
+  [ "$CREATED_ENV" = 0 ] || return 0
+  mode=$(env_get AUTH_MODE)
+  if [ "$mode" = local ] || [ -z "$(env_get LLDAP_JWT_SECRET)" ]; then
+    [ -e .migrate-pending ] || echo "This install used the app's own password login, which no longer exists. Sign-in is the gateway now (Tinyauth + LLDAP)."
+    : > .migrate-pending
+    d=${DOMAIN_ARG:-$(env_get DOMAIN)}; d=${d:-lan.internal}
+    p=${HTTPS_PORT_ARG:-5904}
+    ensure_sso_env "$d" "$p"
+    echo "  Your people are not in the new user directory yet: run ./run.sh migrate (after ./run.sh up) to copy them (without passwords)."
+    [ "$NEW_LLDAP_ADMIN" = 0 ] || echo "  LDAP admin:  user 'admin'   password: $(env_get LLDAP_ADMIN_PASSWORD)   <- also in .env as LLDAP_ADMIN_PASSWORD"
+  elif [ -n "$DOMAIN_ARG$HTTPS_PORT_ARG" ]; then
+    ensure_sso_env "${DOMAIN_ARG:-$(env_get DOMAIN)}" "${HTTPS_PORT_ARG:-$(env_get HTTPS_PORT)}"
+  fi
+  envdel AUTH_MODE COMPOSE_PROFILES JWT_SECRET JWT_EXPIRE_MINUTES COOKIE_SECURE BOOTSTRAP_ADMIN_PASSWORD PUBLIC_BASE_URL
+  [ "$PUBLISHED" = 0 ] || envdel PAPERGRADER_REGISTRY PAPERGRADER_TAG
+}
+upgrade_env
 # ---------------------------------------------------------------- extra domains (sso)
-# EXTRA_DOMAINS=a.org,b.com serves the same app on more, unrelated domains. Tinyauth's session cookie belongs to the parent of its portal's
-# domain, so one login can't span unrelated domains: every extra domain X gets its own portal auth.X, run by its own Tinyauth (tinyauth-N).
+# EXTRA_DOMAINS=a.org,b.com (set with ./run.sh domains) serves the same app on more, unrelated domains. Tinyauth's session cookie belongs to the parent of its portal's
+# domain, so one login can't span unrelated domains: every extra domain X gets its own portal auth.X, run by its own Tinyauth (tinyauth-<domain>).
 # All of them use the same users (LLDAP), the same app and the same published port. Generated on every run, never edited by hand:
 #   gateway/sites/domains.caddy      the Caddy sites for each extra domain (imported by gateway/Caddyfile)
-#   docker-compose.domains.yml       the tinyauth-N services (added with -f; removed again when EXTRA_DOMAINS is empty)
+#   docker-compose.domains.yml       the tinyauth-<domain> services (added with -f; removed again when EXTRA_DOMAINS is empty)
 # Browsers may reach a domain on a port other than HTTPS_PORT (HTTPS_PORT is where the gateway container is published; an nginx or other proxy in front
 # of it can listen on 443 or anything else). The ports the PEOPLE use are PUBLIC_PORT (the base domain; default HTTPS_PORT) and an optional
 # ":port" on each EXTRA_DOMAINS entry (default PUBLIC_PORT). Port 443 is left out of URLs.
@@ -273,36 +322,41 @@ normalize_extra_domains() { # prints the cleaned, space-separated name[:port] li
   done
   printf '%s' "${out# }"
 }
+# a.org -> a-org: the name suffix of that domain's sign-in service and container (papergrader-sso-a-org)
+slug() { printf '%s' "$1" | tr '.' '-'; }
 
 render_domains() {
   COMPOSE_FILES=""
-  [ "$AUTH_MODE" = sso ] || return 0
   mkdir -p gateway/sites  # bind-mount source must exist
   list=$(normalize_extra_domains "$(env_get EXTRA_DOMAINS)")
   defp=$(env_get PUBLIC_PORT); [ -n "$defp" ] || defp=$(env_get HTTPS_PORT)
   caddy=gateway/sites/domains.caddy
   yml=docker-compose.domains.yml
+  # The API asks the Tinyauth of the domain the person used (their login cookie belongs to it): host as the browser sends it -> Tinyauth.
+  instances=""
+  for item in $list; do
+    e=${item%%:*}; ep=${item#*:}; [ "$ep" != "$item" ] || ep=$defp
+    instances="$instances,$e$(port_suffix "$ep")=http://tinyauth-$(slug "$e"):3000"
+  done
+  setenv TINYAUTH_INSTANCES "${instances#,}"
   {
     echo "# Generated by run.sh from EXTRA_DOMAINS in .env. Do not edit."
-    n=0
     for item in $list; do
-      e=${item%%:*}
-      n=$((n+1))
-      printf '\n%s {\n\timport /etc/caddy/tls/%s/tls.caddy\n\n\timport paper_grader tinyauth-%s\n}\n' "$e" "$e" "$n"
-      printf '\nauth.%s {\n\timport /etc/caddy/tls/%s/tls.caddy\n\n\treverse_proxy tinyauth-%s:3000\n}\n' "$e" "$e" "$n"
+      e=${item%%:*}; s=$(slug "$e")
+      printf '\n%s {\n\timport /etc/caddy/tls/%s/tls.caddy\n\n\timport paper_grader tinyauth-%s\n}\n' "$e" "$e" "$s"
+      printf '\nauth.%s {\n\timport /etc/caddy/tls/%s/tls.caddy\n\n\treverse_proxy tinyauth-%s:3000\n}\n' "$e" "$e" "$s"
     done
   } > "$caddy"
   if [ -z "$list" ]; then rm -f "$yml"; return 0; fi
   {
     echo "# Generated by run.sh from EXTRA_DOMAINS in .env. Do not edit. Keep each service in step with \`tinyauth\` in docker-compose.yml."
     echo "services:"
-    n=0
     for item in $list; do
       e=${item%%:*}; ep=${item#*:}; [ "$ep" != "$item" ] || ep=$defp  # the port people use on this domain
-      n=$((n+1))
+      s=$(slug "$e")
       cat <<YML
-  tinyauth-$n:
-    profiles: ["sso"]
+  tinyauth-$s:
+    container_name: papergrader-sso-$s
     image: ghcr.io/tinyauthapp/tinyauth:\${TINYAUTH_VERSION:-v5.2.0}
     environment:
       TINYAUTH_APPURL: https://auth.$e$(port_suffix "$ep")
@@ -327,31 +381,28 @@ render_domains() {
 
 YML
     done
-    # Caddy has to resolve tinyauth-N when it starts, so it waits for them (they are long-running, never one-shots).
+    # Caddy has to resolve tinyauth-<domain> when it starts, so it waits for them (they are long-running, never one-shots).
     echo "  caddy:"
     echo "    depends_on:"
-    n=0; for item in $list; do n=$((n+1)); printf '      tinyauth-%s:\n        condition: service_started\n' "$n"; done
+    for item in $list; do printf '      tinyauth-%s:\n        condition: service_started\n' "$(slug "${item%%:*}")"; done
   } > "$yml"
   COMPOSE_FILES="-f docker-compose.yml -f $yml"
 }
 
 # PUBLIC_PORT: people reach the base domain on a port other than HTTPS_PORT (a proxy in front of the gateway). The URLs that go to browsers
-# (the login portal Tinyauth redirects to, Log out, the LLDAP link) must then use it. Only rewritten while PUBLIC_PORT is set.
-if [ "$AUTH_MODE" = sso ] && [ -n "$(env_get PUBLIC_PORT)" ]; then
+# (Log out, the LLDAP link, the portal Tinyauth redirects to) must then use it. Only rewritten while PUBLIC_PORT is set.
+if [ -n "$(env_get PUBLIC_PORT)" ]; then
   pp=$(env_get PUBLIC_PORT); d=$(env_get DOMAIN)
   case "$pp" in *[!0-9]*) die "PUBLIC_PORT in .env must be a port number (found '$pp')" ;; esac
   sfx=$(port_suffix "$pp")
-  setenv PUBLIC_BASE_URL "https://$d$sfx"
   setenv AUTH_URL "https://auth.$d$sfx"
   setenv LOGOUT_URL "https://auth.$d$sfx/logout"
   setenv LDAP_ADMIN_URL "https://lldap.$d$sfx"
 fi
 
-# --extra-domains writes EXTRA_DOMAINS; every extra domain is also an allowed host (uploads fail the cross-site check otherwise).
-if [ "$AUTH_MODE" = sso ]; then
-  if [ "$EXTRA_SET" = 1 ]; then setenv EXTRA_DOMAINS "$(normalize_extra_domains "$EXTRA_ARG")"; fi
-  # gateway/sites/.hosts remembers the hosts added here, so one dropped from EXTRA_DOMAINS is taken out of ALLOWED_HOSTS again
-  # (a host you put there yourself is never recorded, so it is never removed).
+# Every extra domain is also an allowed host (uploads fail the cross-site check otherwise). gateway/sites/.hosts remembers the hosts added
+# here, so one dropped from EXTRA_DOMAINS is taken out of ALLOWED_HOSTS again (a host you put there yourself is never removed).
+sync_allowed_hosts() {
   mkdir -p gateway/sites
   want=$(domain_names "$(normalize_extra_domains "$(env_get EXTRA_DOMAINS)")"); kept=""
   for h in $(cat gateway/sites/.hosts 2>/dev/null || true); do
@@ -364,34 +415,54 @@ if [ "$AUTH_MODE" = sso ]; then
     case ",$(env_get ALLOWED_HOSTS)," in *",$e,"*) ;; *) setenv ALLOWED_HOSTS "$(env_get ALLOWED_HOSTS),$e"; kept="$kept $e" ;; esac
   done
   printf '%s\n' "${kept# }" > gateway/sites/.hosts
-  render_domains
-fi
-
-# ---------------------------------------------------------------- commands
-need_published() { [ "$PUBLISHED" = 1 ] || die "pull needs a release bundle (this is a git checkout). In a git checkout the images are built locally."; }
-# Is a newer release out? Compares the version label of the local api image with the latest GitHub release.
-# Best effort: no image yet, private repo, offline, slow network: say nothing.
-check_update() {
-  [ "$PUBLISHED" = 1 ] || return 0
-  registry=$(env_get PAPERGRADER_REGISTRY)
-  [ -n "$registry" ] || registry=$(sed -n 's/.*image: \${PAPERGRADER_REGISTRY:-\([^}]*\)}\/api:.*/\1/p' docker-compose.yml | head -1)
-  repo=${registry#ghcr.io/}
-  [ "$repo" != "$registry" ] || return 0
-  cur=$(podman image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$registry/api:$(env_get PAPERGRADER_TAG | sed 's/^$/latest/')" 2>/dev/null || true)
-  case "$cur" in v[0-9]*|[0-9]*) ;; *) return 0 ;; esac
-  url="https://api.github.com/repos/$repo/releases/latest"
-  if command -v curl >/dev/null 2>&1; then body=$(curl -fsS --connect-timeout 2 --max-time 3 "$url" 2>/dev/null || true)
-  elif command -v wget >/dev/null 2>&1; then body=$(wget -qO- -T 3 -t 1 "$url" 2>/dev/null || true)
-  else return 0; fi
-  latest=$(printf '%s' "$body" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
-  [ -n "$latest" ] || return 0
-  [ "${latest#v}" != "${cur#v}" ] || return 0
-  [ "$(printf '%s\n%s\n' "${cur#v}" "${latest#v}" | sort -V | tail -1)" = "${latest#v}" ] || return 0
-  echo "A new version is available: $latest (you have $cur). Update with:  ./run.sh pullup"
-  echo
 }
-# MANUAL (./run.sh export-users, or migrate which also imports): print the existing users as LLDAP bootstrap documents into
-# ldap-bootstrap/users.jsonl. Nothing here runs on `up`, so a reset never re-triggers a migration. The file is written HERE, on
+
+# ./run.sh domains list|add|remove|set: edits EXTRA_DOMAINS, then restarts so the gateway, certificates and sign-in services follow.
+domains_cmd() {
+  cur=$(env_get EXTRA_DOMAINS)
+  case "${1:-list}" in
+    list) echo "Base domain:   $(env_get DOMAIN)"
+          if [ -n "$cur" ]; then echo "Extra domains: $cur"; else echo "Extra domains: none   (add one: ./run.sh domains add grader.other.org)"; fi
+          return 0 ;;
+    add) [ -n "${2:-}" ] || die "usage: ./run.sh domains add NAME[:port]"
+         new=$(normalize_extra_domains "${cur:+$cur,}$2") ;;
+    remove) [ -n "${2:-}" ] || die "usage: ./run.sh domains remove NAME"
+            new=""; for item in $(printf '%s' "$cur" | tr ',' ' '); do [ "${item%%:*}" = "$2" ] || new="$new,$item"; done
+            new=${new#,}
+            [ "$new" != "$cur" ] || die "$2 is not in EXTRA_DOMAINS (./run.sh domains list)" ;;
+    set) new=$(normalize_extra_domains "${2:-}") ;;
+    *) die "usage: ./run.sh domains [list | add NAME[:port] | remove NAME | set A,B]   (set with nothing removes them all)" ;;
+  esac
+  setenv EXTRA_DOMAINS "$(printf '%s' "$new" | tr ' ' ',')"
+  echo "EXTRA_DOMAINS is now: ${new:-none}"
+  sync_allowed_hosts
+  render_domains
+  do_down && do_up
+}
+
+sync_allowed_hosts
+render_domains
+
+# ---------------------------------------------------------------- containers
+# Containers have descriptive names (papergrader-<role>, see docker-compose.yml). Versions before this one let podman-compose pick them
+# (papergrader_<service>_1). Those must be gone BEFORE anything is started: an old database container and a new one must never run on the
+# same data volume, and an old gateway would still hold the published port. They are stopped gracefully (the database gets time to flush)
+# and removed; volumes, and so all data, are untouched.
+retire_legacy_containers() {
+  found=""
+  for svc in caddy proxy web worker api claude tinyauth lldap lldap-db-init lldap-bootstrap lldap-import db; do
+    podman container exists "papergrader_${svc}_1" 2>/dev/null && found="$found papergrader_${svc}_1"
+  done
+  for c in $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep '^papergrader_tinyauth-[0-9][0-9]*_1$' || true); do found="$found $c"; done
+  [ -n "$found" ] || return 0
+  echo "Replacing containers from an earlier version (your data is kept) ..."
+  for c in $found; do podman stop -t 30 "$c" >/dev/null 2>&1 || true; done
+  for c in $found; do podman rm -f "$c" >/dev/null 2>&1 || warn "could not remove $c"; done
+  podman pod rm -f pod_papergrader >/dev/null 2>&1 || true  # the old stack's pod; the new one is made by `up`
+}
+
+# Part of ./run.sh migrate: print the existing users as LLDAP bootstrap documents into
+# ldap-bootstrap/users.jsonl. Nothing here runs on `up`, so nothing ever re-triggers a migration by itself. The file is written HERE, on
 # the host, from the container's stdout: a container can't write into a bind-mounted host folder under rootless Podman (the api
 # runs as uid 1000, the folder belongs to another uid). Users keep their papers and grades: the app matches them by email on
 # their first sign-in.
@@ -408,30 +479,34 @@ export_users() {
     chmod 644 ldap-bootstrap/users.jsonl
     echo "  $(wc -l < ldap-bootstrap/users.jsonl | tr -d ' ') user(s) written to ldap-bootstrap/users.jsonl"
   else
-    warn "user export failed (an api image older than this run.sh also causes this: git checkout -> ./run.sh up rebuilds, release bundle -> ./run.sh pullup)"
+    warn "user export failed (an api image older than this run.sh also causes this: git checkout -> ./run.sh up rebuilds, release bundle -> ./run.sh update)"
     rm -f "$out"
     return 1
   fi
   rm -f "$out"
 }
 
-# MANUAL: export the existing users, then import them into LLDAP (without passwords, in the group matching their old role). Needs
-# the sso stack up so LLDAP is running; people then get a password in the LLDAP UI (or use Google sign-in). Safe to repeat.
+# MANUAL, only ./run.sh migrate: for an install that used the app's own password login. Copies its people (id, email, name, role) into the new user
+# directory (LLDAP) WITHOUT passwords (bcrypt hashes can't be imported), in the group matching their old role. They keep their papers and grades:
+# on first sign-in the app matches them by email. Safe to repeat. After this, give people a password in LLDAP, or let them use Google sign-in.
 migrate_users() {
-  [ "$AUTH_MODE" = sso ] || die "migrate is for AUTH_MODE=sso"
+  retire_legacy_containers
+  build_images
+  sso_setup  # starts the database and the new user directory, and makes its groups and service account
+  echo "Bringing the database schema up to date ..."
+  compose run --rm -T --no-deps api alembic upgrade head >/dev/null || die "the database upgrade failed; nothing was migrated (./run.sh logs database)"
   export_users || die "export failed; nothing was imported"
-  [ -s ldap-bootstrap/users.jsonl ] || { echo "No active users to migrate."; return 0; }
-  echo "Importing them into LLDAP ..."
-  compose up -d lldap >/dev/null 2>&1 || die "could not start LLDAP (is the stack up? try ./run.sh up first)"
-  i=0; until compose exec -T lldap /app/lldap healthcheck --config-file /data/lldap_config.toml >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -lt 60 ] || die "LLDAP did not become ready"; sleep 1
-  done
-  "$PC" -p papergrader --profile sso --profile migrate run --rm -T --no-deps lldap-import || die "the LLDAP import failed (output above)"
-  echo
-  echo "Done. Set each person's password in LLDAP (https://lldap.$(env_get DOMAIN):$(env_get HTTPS_PORT), user 'admin'): Users, the person,"
-  echo "Modify password. Or use Google sign-in (OAUTH_WHITELIST). On their first sign-in they keep their papers and grades."
+  if [ -s ldap-bootstrap/users.jsonl ]; then
+    echo "Importing them into the user directory ..."
+    compose_profile migrate run --rm -T --no-deps lldap-import || die "the import failed (output above)"
+    echo
+    echo "Done. Give each person a password in LLDAP (https://lldap.$(env_get DOMAIN)$(port_suffix "$(env_get HTTPS_PORT)"), user 'admin'): Users, the person,"
+    echo "Modify password. Or use Google sign-in (OAUTH_WHITELIST in .env). On their first sign-in they keep their papers and grades."
+  else
+    echo "No active users to migrate."
+  fi
+  rm -f .migrate-pending
 }
-
 # In a git checkout `up` alone would reuse whatever image was built last time (podman-compose only builds a MISSING image),
 # so new code (and the user export below, which runs inside the api image) would never take effect. Layer caching makes
 # this fast when nothing changed. A release bundle pulls published images instead (./run.sh pullup updates them).
@@ -440,7 +515,6 @@ build_images() {
   echo "Building images (cached layers are reused; the first time takes a few minutes) ..."
   compose build || die "image build failed (see the output above)"
 }
-
 # sso: SELF-SIGNED certificates, one per domain, made only when that domain has none (an existing certificate is never touched, so a real one
 # you put in place stays). The base domain's lives in gateway/tls/ (wildcard.crt, wildcard.key, tls.caddy; covers <DOMAIN>, auth.<DOMAIN>,
 # lldap.<DOMAIN>); each extra domain's in gateway/tls/<name>/ (the same three files; covers <name> and auth.<name>). Caddy takes each domain's
@@ -477,18 +551,17 @@ make_gateway_cert() {
     make_cert_in "$e" "$e" "DNS:$e,DNS:auth.$e,DNS:*.$e"
   done
 }
-
 # sso: the one-shot setup (create the lldap database, then the read-only account, groups and first admin), done BEFORE the long-running
 # services start and run with --rm so nothing is left over for them to depend on. A service that depends on a finished one-shot
 # can't be restarted by Podman after a reboot ("dependencies ... are not running: container state improper").
 sso_setup() {
-  podman rm -f papergrader_lldap-db-init_1 papergrader_lldap-bootstrap_1 >/dev/null 2>&1 || true  # leftovers from older versions
+  podman rm -f papergrader-directory-db-init papergrader-directory-bootstrap >/dev/null 2>&1 || true  # leftovers of an interrupted run
   echo "Preparing the user directory ..."
   compose up -d db >/dev/null 2>&1 || die "could not start the database"
   i=0; until compose exec -T db pg_isready -U grader >/dev/null 2>&1; do
     i=$((i+1)); [ "$i" -lt 60 ] || die "the database did not become ready"; sleep 1
   done
-  compose_setup run --rm -T --no-deps lldap-db-init || die "creating the lldap database failed (output above)"
+  compose_profile setup run --rm -T --no-deps lldap-db-init || die "creating the lldap database failed (output above)"
   compose up -d lldap >/dev/null 2>&1 || die "could not start LLDAP"
   i=0; until compose exec -T lldap /app/lldap healthcheck --config-file /data/lldap_config.toml >/dev/null 2>&1; do
     i=$((i+1)); [ "$i" -lt 90 ] || die "LLDAP did not become ready (./run.sh logs lldap)"; sleep 1
@@ -502,7 +575,7 @@ sso_setup() {
     return 0
   fi
   log=$(mktemp)
-  if ! compose_setup run --rm -T --no-deps lldap-bootstrap > "$log" 2>&1; then
+  if ! compose_profile setup run --rm -T --no-deps lldap-bootstrap > "$log" 2>&1; then
     tail -n 25 "$log" >&2
     rm -f "$log"
     die "the LLDAP bootstrap failed (output above)"
@@ -510,19 +583,15 @@ sso_setup() {
   rm -f "$log"
 }
 
-# Stop and remove the containers. `compose down` complains ("no container with name or ID ...") for every service of the profile
-# it is given that was never created, so it only gets the running mode's profile; containers that belong to no running profile
-# (the other mode's, and the one-shot setup/migrate ones) are removed here, only when they actually exist.
+# Stop and remove the containers (volumes and data are kept). The one-shot containers and the sign-in services of domains that are no longer
+# in EXTRA_DOMAINS are not in the compose files any more, so they are removed here by name, only when they actually exist.
 do_down() {
-  if [ "$AUTH_MODE" = sso ]; then others="proxy"; else others="caddy tinyauth lldap"; fi
-  for svc in $others lldap-db-init lldap-bootstrap lldap-import; do
-    if podman container exists "papergrader_${svc}_1" 2>/dev/null; then
-      podman rm -f "papergrader_${svc}_1" >/dev/null 2>&1 || warn "could not remove papergrader_${svc}_1"
+  retire_legacy_containers
+  for c in papergrader-directory-db-init papergrader-directory-bootstrap papergrader-directory-import \
+           $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep '^papergrader-sso-' || true); do
+    if podman container exists "$c" 2>/dev/null; then
+      podman rm -f "$c" >/dev/null 2>&1 || warn "could not remove $c"
     fi
-  done
-  # tinyauth-N belong to EXTRA_DOMAINS: a name removed from .env is no longer in the compose files, so remove its container here.
-  for c in $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep '^papergrader_tinyauth-[0-9][0-9]*_1$' || true); do
-    podman rm -f "$c" >/dev/null 2>&1 || warn "could not remove $c"
   done
   compose down
 }
@@ -532,9 +601,8 @@ do_down() {
 # the container's real DOMAIN, LLDAP_ADMIN_USERS and certificates; a failed reload restores the previous file. The change lives in the
 # container only: up / pullup recreate it from the image. To keep it, change gateway/Caddyfile in the repo and release.
 caddy_update() {
-  [ "$AUTH_MODE" = sso ] || die "caddy is for AUTH_MODE=sso (there is no gateway in local mode)"
   conf=/etc/caddy/Caddyfile
-  compose exec -T caddy true >/dev/null 2>&1 || die "the caddy container is not running (./run.sh status). Start the stack first: ./run.sh up"
+  compose exec -T caddy true >/dev/null 2>&1 || die "the gateway is not running (./run.sh status). Start the stack first: ./run.sh up"
   case "${1:-}" in
     --show) compose exec -T caddy cat "$conf"; return ;;
     --revert)
@@ -562,52 +630,78 @@ caddy_update() {
   echo "Done. Caddy runs the new Caddyfile until the container is recreated (./run.sh up / pullup). Undo with: ./run.sh caddy --revert"
 }
 
+# The Claude login lives in the claude container's home (volume papergrader_claude-home), so it survives restarts, recreates and updates.
+claude_cli() { # claude_cli ONE-OFF-NAME ARGS...: run the Claude CLI in a one-off container that shares the login volume
+  n=$1; shift
+  podman rm -f "$n" >/dev/null 2>&1 || true
+  compose run --rm --name "$n" "$@"
+}
+do_claude() {
+  [ "$PUBLISHED" = 1 ] || compose build claude || die "could not build the claude image"
+  case "$1" in
+    claude-login)
+      echo
+      echo "Follow the prompts: open the printed URL in your browser, sign in, and paste the code back here."
+      echo
+      claude_cli papergrader-claude-login claude claude auth login
+      echo
+      claude_cli papergrader-claude-login claude claude auth status --text
+      echo
+      echo "Done. The login is stored in the 'papergrader_claude-home' volume and survives restarts and updates." ;;
+    claude-status) claude_cli papergrader-claude-status claude claude auth status --text ;;
+    claude-logout) claude_cli papergrader-claude-logout claude claude auth logout ;;
+    claude-token)
+      echo "This prints a long-lived token. Put it in .env as CLAUDE_CODE_OAUTH_TOKEN=..., then:  ./run.sh restart"
+      echo
+      claude_cli papergrader-claude-login claude claude setup-token ;;
+  esac
+}
+
 do_up() {
   check_update
+  retire_legacy_containers
   build_images
-  if [ "$AUTH_MODE" = sso ]; then
-    mkdir -p gateway/tls  # bind-mount source must exist
-    make_gateway_cert
-    sso_setup
-  else
-    make_cert
-  fi
+  mkdir -p gateway/tls  # bind-mount source must exist
+  make_gateway_cert
+  sso_setup
   compose up -d --force-recreate
   echo
-  if [ "$AUTH_MODE" = sso ]; then
-    d=$(env_get DOMAIN); p=$(env_get PUBLIC_PORT); [ -n "$p" ] || p=$(env_get HTTPS_PORT)
-    echo "Running. Open  https://$d$(port_suffix "$p")   (self-signed certificate: the browser warns once for each of $d, auth.$d and lldap.$d;"
-    echo "accept it on auth.$d too, because signing in redirects there)"
-    echo "On every machine that browses to it, /etc/hosts needs:  <this machine's IP>  $d auth.$d lldap.$d"
-    for item in $(normalize_extra_domains "$(env_get EXTRA_DOMAINS)"); do
-      e=${item%%:*}; ep=${item#*:}; [ "$ep" != "$item" ] || ep=$p
-      echo "Also served at https://$e$(port_suffix "$ep") (own login portal auth.$e; sessions are per domain); /etc/hosts:  <this machine's IP>  $e auth.$e"
-    done
-    echo "People are managed in LLDAP at https://lldap.$d$(port_suffix "$p") (user 'admin', password LLDAP_ADMIN_PASSWORD in .env);"
-    ag=$(env_get LDAP_ADMIN_GROUP); tg=$(env_get LDAP_TA_GROUP)
-    echo "put them in the group ${ag:-papergrader_admins} (admins) or ${tg:-papergrader_tas} (TAs) to give them access."
-  else
-    echo "Running. Open  $(env_get PUBLIC_BASE_URL)   (self-signed certificate: the browser will warn once)"
-  fi
-  echo "Claude must be signed in once:  ./run.sh login"
+  d=$(env_get DOMAIN); p=$(env_get PUBLIC_PORT); [ -n "$p" ] || p=$(env_get HTTPS_PORT)
+  echo "Running. Open  https://$d$(port_suffix "$p")   (self-signed certificate: the browser warns once for each of $d, auth.$d and lldap.$d;"
+  echo "accept it on auth.$d too, because signing in redirects there)"
+  echo "On every machine that browses to it, /etc/hosts needs:  <this machine's IP>  $d auth.$d lldap.$d"
+  for item in $(normalize_extra_domains "$(env_get EXTRA_DOMAINS)"); do
+    e=${item%%:*}; ep=${item#*:}; [ "$ep" != "$item" ] || ep=$p
+    echo "Also served at https://$e$(port_suffix "$ep") (own sign-in portal auth.$e; sessions are per domain); /etc/hosts:  <this machine's IP>  $e auth.$e"
+  done
+  echo "People are managed in LLDAP at https://lldap.$d$(port_suffix "$p") (user 'admin', password LLDAP_ADMIN_PASSWORD in .env);"
+  ag=$(env_get LDAP_ADMIN_GROUP); tg=$(env_get LDAP_TA_GROUP)
+  echo "put them in the group ${ag:-papergrader_admins} (admins) or ${tg:-papergrader_tas} (TAs) to give them access."
+  echo "Claude must be signed in once:  ./run.sh claude-login"
+  pending_notice
+}
+pending_notice() {
+  [ ! -e .migrate-pending ] || {
+    echo
+    echo "NOTE: this install used the old password login and its people are not in the new user directory yet."
+    echo "      Run ./run.sh migrate once to copy them (no passwords; they keep their papers and grades)."
+  }
 }
 
 case "$CMD" in
   up) do_up ;;
   down) do_down ;;
   restart) do_down && do_up ;;
-  pull) need_published; compose pull ;;
-  pullup) need_published; do_down && compose pull && do_up ;;
-  export-users) [ "$AUTH_MODE" = sso ] || die "export-users is for AUTH_MODE=sso"; export_users ;;
   migrate) migrate_users ;;
+  domains) domains_cmd "$@" ;;
   compose) [ $# -gt 0 ] || die "usage: ./run.sh compose <podman-compose arguments>, e.g. ./run.sh compose exec -T db pg_dump -U grader grader"
            compose "$@" ;;
   caddy) caddy_update "$@" ;;
-  status) compose ps ;;
+  status) compose ps; pending_notice ;;
   logs) # shellcheck disable=SC2086
         compose logs -f --tail 200 $REST ;;
-  env) echo ".env is at $(pwd)/.env (mode $(stat -c %a .env 2>/dev/null || stat -f %Lp .env))"
-       echo "Sign-in mode: $AUTH_MODE   Admin email: $(env_get BOOTSTRAP_ADMIN_EMAIL)" ;;
-  login) [ -x ./scripts/claude-login.sh ] || die "scripts/claude-login.sh is missing"
-         COMPOSE="$PC -p papergrader --profile $AUTH_MODE" ./scripts/claude-login.sh ;;
+  claude-*) do_claude "$CMD" ;;
+  dev) # only rebuild is left here: the others ran above
+       compose build api worker web claude || die "image build failed (see the output above)"
+       compose up -d --force-recreate --no-deps api worker web claude ;;
 esac

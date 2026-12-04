@@ -11,17 +11,7 @@ class Settings(BaseSettings):
     storage_dir: str = "./storage"
     max_upload_mb: int = 100
 
-    jwt_secret: str = "change-me"
-    jwt_expire_minutes: int = 720
-    # bcrypt work factor. 12 is a sound production default; the test suite sets 4 (the minimum) to run fast.
-    bcrypt_rounds: int = Field(12, ge=4, le=31)
-    cookie_secure: bool = False
     cors_origins: str = "http://localhost:4321"
-    # Sign in with Google. All three must be set to enable it; PUBLIC_BASE_URL is what users browse to
-    # (e.g. https://grader.school.edu), used to build the OAuth redirect URI.
-    google_client_id: str = ""
-    google_client_secret: str = ""
-    public_base_url: str = ""
 
     grader_provider: str = "claude_cli"
     claude_model: str = "claude-sonnet-5-5"
@@ -43,9 +33,12 @@ class Settings(BaseSettings):
     worker_concurrency: int = 2
     job_poll_seconds: float = 2.0
 
-    # "sso": a gateway (Caddy + WAF + Tinyauth) authenticates people and passes Remote-Email; the app looks them up in LDAP,
-    # takes role from group membership and keeps the users table only as a cache. "local": password / Google sign-in.
-    auth_mode: str = Field("sso", pattern="^(sso|local)$")
+    # Identity comes from Tinyauth (the visitor's session cookie is checked against it, see app/auth/identity.py); LDAP decides who
+    # is enrolled and as what, from group membership. The users table is only a cache.
+    tinyauth_url: str = "http://tinyauth:3000"
+    # Extra domains each have their own Tinyauth: "host=url,host2=url2" (run.sh writes this). Others use tinyauth_url.
+    tinyauth_instances: str = ""
+    tinyauth_cache_seconds: float = 5.0
     ldap_url: str = "ldap://lldap:3890"
     ldap_base_dn: str = "dc=example,dc=com"
     ldap_bind_dn: str = ""  # a read-only account, e.g. uid=tinyauth_observer,ou=people,<base dn>
@@ -57,12 +50,6 @@ class Settings(BaseSettings):
     ldap_cache_seconds: int = 30
 
     bootstrap_admin_email: str = ""
-    bootstrap_admin_password: str = ""
-
-
-    @property
-    def sso(self) -> bool:
-        return self.auth_mode == "sso"
 
 
 @lru_cache

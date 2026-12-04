@@ -60,7 +60,7 @@ export default function Exams({ permissions = [] }: { permissions?: string[] }) 
       {grader && !grader.ready && (
         <Alert tone="warn">
           <strong>Grading isn't ready{grader.detail ? `: ${grader.detail}` : ""}.</strong> Papers will fail until this is fixed.
-          To sign Claude in, run <span className="mono">./scripts/claude-login.sh</span> on the server (once), then reload this page.
+          To sign Claude in, run <span className="mono">./run.sh claude-login</span> on the server (once), then reload this page.
         </Alert>
       )}
       {mayCreate && <form className="card row" onSubmit={create}>

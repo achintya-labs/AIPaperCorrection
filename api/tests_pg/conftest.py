@@ -10,7 +10,6 @@ The database is wiped between tests, so point it at a throwaway database.
 
 import os
 
-os.environ.setdefault("AUTH_MODE", "local")  # these tests are about the database, not sign-in
 import tempfile
 
 import pytest
@@ -21,9 +20,7 @@ if not URL:
 else:
     # Must happen before the app is imported anywhere.
     os.environ["DATABASE_URL"] = URL
-    os.environ.setdefault("BCRYPT_ROUNDS", "4")
     os.environ.setdefault("STORAGE_DIR", tempfile.mkdtemp(prefix="pgtest-storage-"))
-    os.environ.setdefault("JWT_SECRET", "pg-test")
 
 
 @pytest.fixture(scope="session", autouse=True)

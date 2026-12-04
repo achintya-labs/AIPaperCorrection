@@ -6,7 +6,7 @@ from app.models import (
     Exam, Grade, GradingRun, Page, Question, Rubric, Student, Submission, SubmissionStatus, submission_tas,
 )
 from app.storage import get_storage
-from tests.test_auth import TestSession, client, login  # noqa: F401  (fixture reuse)
+from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 from tests.test_review import env  # noqa: F401  (a graded paper, 3 pages, 2 questions, on exam env.exam_id)
 
 

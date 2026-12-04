@@ -174,7 +174,7 @@ def test_hard_failures_are_not_retried(fake_claude, mode, match):
 
 
 def test_not_logged_in_gives_actionable_error(fake_claude):
-    with pytest.raises(GraderError, match=r"not logged in.*claude-login\.sh") as exc:
+    with pytest.raises(GraderError, match=r"not logged in.*run\.sh claude-login") as exc:
         fake_claude("not_logged_in", max_attempts=3).grade(PAGES, RUBRIC, "m")
     assert not exc.value.retryable and "Please run /login" in str(exc.value)
     assert len(fake_claude.calls()) == 1

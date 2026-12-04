@@ -12,7 +12,7 @@ from app.grader import get_provider
 from app.grader.base import GraderError, PageImage, QuestionSpec, RubricSpec
 from app.grader.claude_cli import ClaudeCliProvider, LocalExecutor, RemoteExecutor
 from app.grader.fake import FakeProvider
-from tests.test_auth import client, login  # noqa: F401  (fixture reuse)
+from tests.support import client, login  # noqa: F401  (fixture reuse)
 from tests.test_grader import FAKE_CLAUDE, PAGES, RUBRIC, _real_pages
 
 TOKEN = "s3cret-token"

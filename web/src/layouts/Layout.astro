@@ -8,7 +8,6 @@ interface Props { title: string; wide?: boolean }
 const { title, wide = false } = Astro.props;
 const user = Astro.locals.user;
 const path = Astro.url.pathname;
-const sso = (process.env.AUTH_MODE ?? "sso") !== "local";
 // Behind the gateway the Host header is the domain the person used; an extra domain has its own login portal to log out of.
 const logoutUrl = logoutUrlFor(Astro.request.headers.get("x-forwarded-host") ?? Astro.request.headers.get("host"), process.env.LOGOUT_URL ?? "", process.env.EXTRA_DOMAINS);
 ---
@@ -37,15 +36,14 @@ const logoutUrl = logoutUrlFor(Astro.request.headers.get("x-forwarded-host") ?? 
           )}
         </nav>
         <div class="topbar-end">
-          <a class="me" href="/account" aria-current={path === "/account" ? "page" : undefined} title="Account and password">
+          <a class="me" href="/account" aria-current={path === "/account" ? "page" : undefined} title="Account">
             <span class="person">
               <span class="person-name">{user.name?.trim() || user.email}</span>
               {user.name?.trim() && <span class="person-email">{user.email}</span>}
             </span>
             <span class="badge neutral">{user.role === "admin" ? "Admin" : "TA"}</span>
           </a>
-          {!sso && <button id="logout">Log out</button>}
-          {sso && logoutUrl && <a class="btn" href={logoutUrl}>Log out</a>}
+          {logoutUrl && <a class="btn" href={logoutUrl}>Log out</a>}
         </div>
       </header>
     )}
@@ -53,12 +51,5 @@ const logoutUrl = logoutUrlFor(Astro.request.headers.get("x-forwarded-host") ?? 
       <slot />
     </main>
     <DialogHost client:load />
-    <script>
-      document.getElementById("logout")?.addEventListener("click", async () => {
-        // Content-Type is required here: body-less POSTs without one fail Astro's origin check.
-        await fetch("/api/auth/logout", { method: "POST", headers: { "content-type": "application/json" } });
-        window.location.href = "/login";
-      });
-    </script>
-  </body>
+</body>
 </html>

@@ -1,6 +1,6 @@
 # API reference
 
-43 endpoints on the FastAPI service, plus 3 internal endpoints on the Claude runner
+44 endpoints on the FastAPI service, plus 3 internal endpoints on the Claude runner
 ([appendix](#appendix-claude-runner-internal)). The machine-readable spec is [`openapi.json`](openapi.json),
 regenerated with `python scripts/export-openapi.py`. The running API also serves Swagger UI at `/docs`
 (development port only).
@@ -57,15 +57,7 @@ User management, `GET /grader/status` and `POST /grader/usage` stay admin-only w
 
 **Password rules.** Wherever a new password is set (create user, change, reset): **at least 8 characters and at most
 72 bytes** (bcrypt ignores anything beyond 72 bytes, so longer passwords are rejected instead of silently truncated).
-**Blank passwords.** An admin may leave the password **blank** when creating a user or resetting *another* user's
-password. That account then has no password (`has_password: false` in `GET /auth/users`) and can sign in only with
-Google. A blank password never signs anyone in, and nobody can blank their **own** password (422), through either
-`PUT /auth/me/password` or by resetting themselves.
-
-Violations are 422 with `{"detail": [{"loc": ["body", "new_password"], "msg": "Password must be at least 8 characters", …}]}`.
-
-**Sessions and passwords.** Changing or resetting a password signs out that account's **other** sessions immediately
-(their next request is 401). Role changes, deactivation and deletion also apply immediately.
+**Sessions.** There is no API session of its own: the browser holds the Tinyauth session cookie, and every request is checked against Tinyauth with it (see [Auth](#auth)). Role changes and removal from the LDAP groups apply within seconds.
 
 **Types.** `SubmissionStatus` = `uploaded | queued | grading | ready_for_review | reviewed | failed`.
 `GradeStatus` = `pending | reviewed | overridden`. `Role` = `admin | ta`. Confidences are numbers from 0 to 1.
@@ -74,64 +66,18 @@ Violations are 422 with `{"detail": [{"loc": ["body", "new_password"], "msg": "P
 
 ## Auth
 
-**Two modes (`AUTH_MODE`).** `sso` (default): a gateway authenticates people and every request carries `Remote-Email` (and `Remote-Name`);
-the API looks the email up in LDAP (members of the admin / TA group are admins / TAs, anyone else gets **403** "Your account is not enrolled
-in Paper Grader", a missing header **401**, an unreachable directory **503**). The `users` table is a cache kept in step with LDAP, so there
-is no session cookie, and `POST /auth/login`, the Google endpoints, `PUT /auth/me/password`, `POST /auth/users`, `PATCH`/`DELETE
-/auth/users/{id}` and `PUT /auth/users/{id}/password` return **409** "Accounts are managed in LDAP". `GET /auth/users` then returns the LDAP
-directory (enrolled users, syncing the cache first). `local`: everything below as described.
+Sign-in is **Tinyauth** (the gateway's login portal) plus **LDAP** (LLDAP) for who is allowed in. The API has no login endpoint and no passwords.
+On every request it forwards the browser's `Cookie` header to Tinyauth (`GET /api/context/user`) and believes only the answer; identity headers
+sent by a client are ignored. The email Tinyauth returns is then looked up in LDAP: members of the admin / TA group are admins / TAs, anyone else
+gets **403** "Your account is not enrolled in Paper Grader". No cookie, or one Tinyauth rejects, is **401**; an unreachable Tinyauth or directory is
+**503**. The answer is cached for a few seconds per cookie. The `users` table is only a cache kept in step with LDAP, so people are added, renamed,
+promoted and removed in LLDAP (not through this API).
 
-### `POST /auth/login`
-Public. Body `{"email": str, "password": str}`. A blank `password` is always **401**, and so is any account that has no password (Google-only).
-**200** → `UserOut` and `Set-Cookie: session=…; HttpOnly; SameSite=Lax` (`Secure` if `COOKIE_SECURE=true`; max-age =
-`JWT_EXPIRE_MINUTES`). **401** wrong credentials or inactive user.
+### `GET /auth/me`
+Any. **200** → `UserOut`. **401** if not signed in, **403** if signed in but not enrolled.
 
 ```json
 {"id": 1, "email": "admin@example.com", "name": "Admin", "role": "admin", "permissions": ["exams.create", "…"]}
-```
-
-### `GET /auth/providers`
-Public. **200** `{"google": bool, "mode": "sso" | "local"}`: whether Google sign-in is configured (the login page shows its button only then;
-always `false` in sso) and the sign-in mode.
-
-### `GET /auth/google/login`
-Public. Starts Google sign-in (authorization code + PKCE). **302** to Google and sets the short-lived `oauth_tx`
-cookie holding `state`, `nonce` and the PKCE verifier. **404** if Google sign-in is not configured. Browsers reach it as
-`/api/auth/google/login` (a plain link, not a fetch).
-
-### `GET /auth/google/callback`
-Public. Google's redirect target (`{PUBLIC_BASE_URL}/api/auth/google/callback`). Checks `state`, exchanges the code, verifies
-the ID token (signature, issuer, audience, expiry, nonce, `email_verified`) and signs in the **existing, active** user with
-that email (case-insensitive); accounts are never created from Google. **302** to `/` with the `session` cookie on success;
-**302** to `/login?error=<code>` otherwise, where code is `google_not_allowed` (no matching active user),
-`google_cancelled` or `google_failed`. **404** if not configured.
-
-### `POST /auth/logout`
-Public. **204**, clears the cookie.
-
-### `GET /auth/me`
-Any. **200** → `UserOut`. **401** if not signed in.
-
-### `PUT /auth/me/password`
-Any. **Change your own password.** Body:
-
-| Field | Notes |
-|---|---|
-| `current_password` | Required, must be correct |
-| `new_password` | Must follow the [password rules](#conventions) and differ from the current one |
-
-**204**, with a fresh `Set-Cookie: session=…`: the session you made the change from stays signed in, while **every
-other session of yours is signed out**.
-
-| Status | When |
-|---|---|
-| 400 | `current_password` is wrong. This is deliberately **not 401**, which the web client treats as "session expired" and would redirect to the login page |
-| 401 | Not signed in |
-| 422 | New password breaks the rules, or equals the current one |
-
-```sh
-curl -s -b jar -c jar -X PUT -H 'content-type: application/json' \
-     -d '{"current_password":"old-password-123","new_password":"new-password-456"}' $API/auth/me/password
 ```
 
 ### `GET /auth/people`
@@ -139,77 +85,11 @@ Needs `tab.papers` (admin and TA). **200** → `UserOut[]` of the **active** peo
 their activity or account state), so the Papers tab can name the TAs assigned to each paper for roles that can't call `GET /auth/users`.
 
 ### `GET /auth/users`
-Admin. **200** → `UserAdminOut[]` ordered by id: a `UserOut` plus the account's state and activity, so you can make
-an informed choice before deleting.
+Admin. **200** → `UserAdminOut[]` ordered by id: the LDAP directory (enrolled people; the cache is synced first so everyone has an id for TA assignment) with each account's state and activity.
 
 ```json
 {"id": 2, "email": "ta1@school.edu", "name": "Tess", "role": "ta",
  "active": true, "assigned_papers": 12, "reviewed_grades": 31}
-```
-
-### `POST /auth/users`
-Admin. Body: `email` (required), `password` (required; may be `""` for a Google-only account), `name` (default `""`), `role` (`ta` default, or `admin`).
-**201** → `UserOut`. **409** email exists. **422** if the password breaks the [password rules](#conventions).
-
-```sh
-curl -s -b jar -H 'content-type: application/json' \
-     -d '{"email":"ta1@school.edu","name":"Tess","password":"a-long-password"}' $API/auth/users
-```
-
-### `PATCH /auth/users/{user_id}`
-Admin. Change a user's **role**, **active** flag and/or **name**. Body: `{"role": "admin" | "ta"}`, `{"active": bool}`
-and/or `{"name": str}`; send at least one. The email is the user's key and can't be changed. **200** → `UserAdminOut`.
-
-The change takes effect **immediately**, even for someone who is signed in: the session cookie holds only the user
-id, and role and active state are read from the database on every request. A deactivated user's next request gets
-401 and they cannot sign in until reactivated. Deactivating keeps their paper assignments and review history.
-
-| Status | When |
-|---|---|
-| 404 | No such user |
-| 409 | You tried to demote or deactivate **yourself** (`"You can't demote or deactivate yourself; ask another admin"`) |
-| 409 | It would leave no active admin (`"At least one active admin is required"`) |
-| 422 | Neither field given, or an invalid role |
-
-```sh
-curl -s -b jar -X PATCH -H 'content-type: application/json' -d '{"role":"admin"}' $API/auth/users/3
-curl -s -b jar -X PATCH -H 'content-type: application/json' -d '{"active":false}' $API/auth/users/3
-```
-
-### `PUT /auth/users/{user_id}/password`
-Admin. **Reset a user's password** directly without requiring the current password. Body `{"password": str}`
-following the [password rules](#conventions), or `""` to remove the user's password (Google-only). **204**. **422** for `""` on your own account. All other sessions of that user are signed out (if resetting
-your own account, your current session stays signed in). Works for inactive users and does not reactivate them.
-
-| Status | When |
-|---|---|
-| 404 | No such user |
-| 422 | Password breaks the rules |
-
-```sh
-curl -s -b jar -X PUT -H 'content-type: application/json' -d '{"password":"temporary-pass-9"}' $API/auth/users/3/password
-```
-
-### `DELETE /auth/users/{user_id}`
-Admin. Permanently deletes a user. Query: `force` (bool, default `false`). **204**.
-
-What happens to what they touched:
-
-| Their data | Result |
-|---|---|
-| Paper assignments | Removed; those papers become unassigned (the papers themselves are never deleted) |
-| Grades they reviewed | The grades are **kept** (scores, feedback, status), but `reviewed_by` is cleared. Because that loses attribution, the delete is **refused (409)** unless `force=true`. To keep the history, deactivate instead |
-| Their session | Invalid immediately (401) |
-
-| Status | When |
-|---|---|
-| 404 | No such user |
-| 409 | You tried to delete **yourself**, or the last active admin |
-| 409 | The user reviewed grades and `force` is not set. The message gives the count and the alternatives |
-
-```sh
-curl -s -b jar -X DELETE $API/auth/users/3                 # refused if they reviewed grades
-curl -s -b jar -X DELETE "$API/auth/users/3?force=true"    # clears the reviewer on those grades
 ```
 
 ---

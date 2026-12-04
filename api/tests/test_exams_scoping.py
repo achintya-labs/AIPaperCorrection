@@ -1,9 +1,8 @@
 from fastapi.testclient import TestClient
 
-from app.auth import hash_password
 from app.main import app
 from app.models import Role, Student, Submission, User
-from tests.test_auth import TestSession, client, login  # noqa: F401  (fixture reuse)
+from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 
 RUBRIC = {
     "questions": [
@@ -49,7 +48,7 @@ def test_ta_scoping(client):
     exam_id = make_exam(client)
     with TestSession() as s:
         ta1 = s.query(User).filter_by(email="ta@x.io").one()
-        ta2 = User(email="ta2@x.io", password_hash=hash_password("pw"), role=Role.ta)
+        ta2 = User(email="ta2@x.io", role=Role.ta)
         s1, s2 = Student(external_id="s1"), Student(external_id="s2")
         s.add_all([ta2, s1, s2])
         s.flush()
@@ -74,7 +73,7 @@ def test_multiple_tas_share_a_submission(client):
     exam_id = make_exam(client)
     with TestSession() as s:
         ta1 = s.query(User).filter_by(email="ta@x.io").one()
-        ta2 = User(email="ta2@x.io", password_hash=hash_password("pw"), role=Role.ta)
+        ta2 = User(email="ta2@x.io", role=Role.ta)
         st = Student(external_id="s1")
         s.add_all([ta2, st])
         s.flush()
@@ -115,7 +114,7 @@ def _seed_two_exams_two_tas(client):
         client.post(f"/exams/{exam_id}/rubrics", json={"questions": [{"number": "1", "max_points": 1, "expected_answer": "secret"}]})
     with TestSession() as s:
         ta1 = s.query(User).filter_by(email="ta@x.io").one()
-        ta2 = User(email="ta2@x.io", password_hash=hash_password("pw"), role=Role.ta)
+        ta2 = User(email="ta2@x.io", role=Role.ta)
         st1, st2 = Student(external_id="s1"), Student(external_id="s2")
         s.add_all([ta2, st1, st2])
         s.flush()
@@ -140,7 +139,7 @@ def test_ta_only_sees_exams_they_are_assigned_to(client):
 def test_ta_with_no_assignments_sees_no_exams(client):
     _seed_two_exams_two_tas(client)
     with TestSession() as s:
-        s.add(User(email="idle@x.io", password_hash=hash_password("pw"), role=Role.ta))
+        s.add(User(email="idle@x.io", role=Role.ta))
         s.commit()
     idle = TestClient(app); login(idle, "idle@x.io")
     assert idle.get("/exams").json() == []
@@ -192,21 +191,19 @@ def test_exam_name_cannot_be_blank(client):
     assert client.get("/exams").json()[0]["name"] == "Midterm"
 
 
-def test_admin_edits_student_and_user_name(client):
+def test_admin_edits_student(client):
     exam_id = make_exam(client)
     with TestSession() as s:
         a, b = Student(external_id="r1", name="A"), Student(external_id="r2")
         s.add_all([a, b])
         s.commit()
         aid, bid = a.id, b.id
-        ta_id = s.query(User).filter_by(email="ta@x.io").one().id
     r = client.patch(f"/students/{aid}", json={"name": " Ann ", "external_id": "r9"})
     assert r.status_code == 200 and r.json()["name"] == "Ann" and r.json()["external_id"] == "r9"
     assert client.patch(f"/students/{bid}", json={"external_id": "r9"}).status_code == 409
     assert client.patch(f"/students/{bid}", json={"external_id": " "}).status_code == 422
     assert client.patch(f"/students/{bid}", json={}).status_code == 422
     assert client.patch("/students/999", json={"name": "x"}).status_code == 404
-    assert client.patch(f"/auth/users/{ta_id}", json={"name": "Tia"}).json()["name"] == "Tia"
 
 
 def test_rubric_pdf_is_generated_from_the_posted_json(client):
