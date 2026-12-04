@@ -14,6 +14,7 @@ from app.jobs import queue
 from app.storage import Storage, get_storage
 
 log = logging.getLogger("worker")
+_last_block_log = 0.0
 
 
 def worker_id() -> str:
@@ -28,7 +29,15 @@ def run_once(
     session_factory=SessionLocal,
     wid: str | None = None,
 ) -> bool:
-    """Claim and process a single job (grading, a single-question re-evaluation or PDF auto-split). Returns False if both queues were empty."""
+    """Claim and process a single job (grading, a single-question re-evaluation or PDF auto-split). Returns False if the queues were
+    empty or the plan's usage limit is known to be exhausted."""
+    global _last_block_log
+    until = provider.blocked_until()
+    if until is not None:  # the plan's usage limit is used up (as the last call reported): leave the jobs queued
+        if time.monotonic() - _last_block_log > 300:
+            _last_block_log = time.monotonic()
+            log.warning("Claude usage limit reached; not taking jobs until %s (restart the worker to clear this)", until.isoformat(timespec="minutes"))
+        return False
     wid_val = wid or worker_id()
     with session_factory() as db:
         sub = queue.claim_next(db, wid_val)

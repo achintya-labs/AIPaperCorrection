@@ -173,6 +173,7 @@ Rows marked *not wired* have a default in `api/app/config.py` but are not passed
 | `CLAUDE_SPLIT_MODEL` | empty (uses `CLAUDE_MODEL`) | api | Optional model used for PDF auto-split analysis (e.g. `haiku`) |
 | `SPLIT_TOP_FRACTION` | `0.4` | api, worker | How much of each page's top the auto-split shows Claude (0.1 to 1.0). Raise it if your papers put the roll number lower; fewer pages then fit on each image |
 | `GRADER_TIMEOUT_SECONDS` | `600` | api, worker | Per attempt; also drives stale-job recovery |
+| `EXPERIMENTAL_OPTIMISATION` | `true` | worker, claude | Cheaper grading with the Claude CLI: all pages in one message (no per-page Read calls), no page transcription (the review page then has no transcript box), a shorter prompt, the output format given as a JSON schema, and Claude Code's own system prompt replaced by a one-line one on those calls (about 3,100 fewer tokens each, measured). `false` restores the original flow |
 | `WORKER_CONCURRENCY` | `2` | worker, claude | Worker grading threads; also the runner's concurrent CLI limit |
 | `GRADER_MAX_ATTEMPTS` | `2` | worker | Attempts per paper for invalid model output. *not wired* |
 | `RENDER_DPI` | `150` | worker | Page image resolution. *not wired* |

@@ -422,3 +422,93 @@ def test_roster_names_go_into_the_prompt():
     plain = RecordingExec([[("1001", 1, 2)]])
     ClaudeCliProvider(executor=plain).propose_split(_real_pages(2), "haiku", allowed_roll_numbers=["1001"])
     assert "Allowed roll numbers" in plain.calls[0]["prompt"] and "second clue" not in plain.calls[0]["prompt"]
+
+
+def _lean_answer(n_pages=2):
+    import json
+
+    return json.dumps({
+        "type": "result", "is_error": False, "usage": {"output_tokens": 5}, "total_cost_usd": 0.01, "result": "",
+        "structured_output": {
+            "pages": [{"page": i, "question_numbers": ["1"] if i == 1 else ["2a"]} for i in range(1, n_pages + 1)],
+            "questions": [
+                {"question_number": "1", "score": 2, "feedback": "Score: 2/4", "confidence": 0.8},
+                {"question_number": "2a", "score": 3, "feedback": "Score: 3/6", "note": "check p2", "confidence": 0.7},
+            ],
+            "overall_confidence": 0.75,
+        },
+    })
+
+
+class LeanExec:
+    def __init__(self, quota=None):
+        from app.grader.claude_cli import ExecResult
+
+        self.calls, self.quota, self.Result = [], quota, ExecResult
+
+    def run(self, model, prompt, files, timeout, json_schema=None, inline_images=False):
+        self.calls.append({"prompt": prompt, "files": sorted(files), "schema": json_schema, "inline": inline_images})
+        return self.Result(0, _lean_answer(len(files)), "", self.quota)
+
+    def status(self):
+        return {"ready": True}
+
+
+def test_experimental_grading_is_one_inline_call_with_the_format_in_the_schema():
+    ex = LeanExec()
+    out = ClaudeCliProvider(executor=ex, experimental=True).grade(PAGES, RUBRIC, "m")
+    assert len(ex.calls) == 1 and ex.calls[0]["inline"] is True
+    assert ex.calls[0]["files"] == ["page-1.png", "page-2.png"]  # only images; the rubric is in the prompt
+    assert '"number":"2a"' in ex.calls[0]["prompt"] and "[page-N]" in ex.calls[0]["prompt"]
+    assert "transcription" not in ex.calls[0]["prompt"].lower() and len(ex.calls[0]["prompt"]) < 1500
+    schema = ex.calls[0]["schema"]
+    assert "transcription" not in json.dumps(schema) and set(schema["required"]) == {"pages", "questions", "overall_confidence"}
+    r = out.result
+    assert [p.transcription for p in r.pages] == ["", ""] and [p.question_numbers for p in r.pages] == [["1"], ["2a"]]
+    assert [q.score for q in r.questions] == [2, 3] and r.questions[1].note == "check p2"
+
+
+def test_experimental_is_off_for_a_directly_built_provider_and_on_in_the_registry():
+    assert ClaudeCliProvider().experimental is False
+    assert get_provider(Settings(grader_provider="claude_cli")).experimental is True
+    assert get_provider(Settings(grader_provider="claude_cli", experimental_optimisation=False)).experimental is False
+
+
+def test_the_prompt_prefix_is_the_same_for_every_paper_of_an_exam():
+    a, b = LeanExec(), LeanExec()
+    ClaudeCliProvider(executor=a, experimental=True).grade(PAGES, RUBRIC, "m")
+    ClaudeCliProvider(executor=b, experimental=True).grade(PAGES + [PageImage(index=3, png=b"x")], RUBRIC, "m")
+    assert a.calls[0]["prompt"] == b.calls[0]["prompt"]  # no page count or other per-paper text before the images
+
+
+def test_system_prompt_is_replaced_only_on_image_in_message_calls_and_only_when_asked():
+    from app.grader.claude_cli import GRADER_SYSTEM_PROMPT, build_command
+
+    plain = build_command(["claude"], "m", False, {"type": "object"}, inline_images=True)
+    assert "--system-prompt" not in plain  # the default stays unless a prompt is given
+    cmd = build_command(["claude"], "m", False, {"type": "object"}, inline_images=True, system_prompt=GRADER_SYSTEM_PROMPT)
+    assert cmd[cmd.index("--system-prompt") + 1] == GRADER_SYSTEM_PROMPT and cmd[cmd.index("--tools") + 1] == ""
+
+
+def test_local_executor_passes_it_to_the_cli_for_inline_calls_but_not_for_the_read_tool_flow(tmp_path, monkeypatch):
+    import app.grader.claude_cli as mod
+
+    seen = []
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or Done())
+    ex = mod.LocalExecutor("claude", system_prompt="SYS")
+    ex.run("m", "p", {"page-1.png": b"x"}, 5, inline_images=True)
+    ex.run("m", "p", {"page-1.png": b"x"}, 5)
+    assert "--system-prompt" in seen[0] and "--system-prompt" not in seen[1]
+
+
+def test_registry_and_runner_use_the_one_line_prompt_unless_the_flag_is_off():
+    from app.claude_runner import create_app
+    from app.grader.claude_cli import GRADER_SYSTEM_PROMPT
+
+    assert get_provider(Settings(grader_provider="claude_cli")).executor.system_prompt == GRADER_SYSTEM_PROMPT
+    assert get_provider(Settings(grader_provider="claude_cli", experimental_optimisation=False)).executor.system_prompt is None
+    create_app(executor=object(), token="t")  # an explicit executor is left alone

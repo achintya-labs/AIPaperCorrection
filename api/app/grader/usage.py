@@ -15,7 +15,7 @@ import os
 import shlex
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -90,6 +90,25 @@ def windows_from_events(stdout: str) -> list[dict]:
             cur["status"] = cur["status"] or status
     keys = sorted(found, key=lambda k: _ORDER.index(k) if k in _ORDER else len(_ORDER))
     return [{"key": k, "label": _LABELS.get(k, k.replace("_", " ").title()), "detail": None, **found[k]} for k in keys]
+
+
+def exhausted_until(windows, observed_at: datetime, now: datetime | None = None) -> datetime | None:
+    """When the plan limit that `windows` (from windows_from_events, seen at `observed_at`) shows as used up resets, or None if
+    none is (or that time has passed). A window counts as used up when its status is "rejected" or it is at 100%; one with no
+    reset time is assumed to last 5 minutes from when it was seen."""
+    now = now or datetime.now(timezone.utc)
+    until = None
+    for w in windows or []:
+        pct = w.get("used_percent")
+        if w.get("status") != "rejected" and not (isinstance(pct, (int, float)) and pct >= 100):
+            continue
+        try:
+            resets = datetime.fromisoformat(w["resets_at"]) if w.get("resets_at") else observed_at + timedelta(minutes=5)
+        except ValueError:
+            resets = observed_at + timedelta(minutes=5)
+        if resets > now and (until is None or resets > until):
+            until = resets
+    return until
 
 
 def probe_subscription(claude_cmd: list[str], bare: bool = False, model: str = CLI_MODEL, timeout: int = 90) -> dict:

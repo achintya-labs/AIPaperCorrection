@@ -26,6 +26,7 @@ x-app-env: &app-env
   CLAUDE_SPLIT_MODEL: ${CLAUDE_SPLIT_MODEL:-}
   SPLIT_TOP_FRACTION: ${SPLIT_TOP_FRACTION:-0.4}
   GRADER_TIMEOUT_SECONDS: ${GRADER_TIMEOUT_SECONDS:-600}
+  EXPERIMENTAL_OPTIMISATION: ${EXPERIMENTAL_OPTIMISATION:-true}
   WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
   CLAUDE_RUNNER_URL: http://claude:9000
   CLAUDE_RUNNER_TOKEN: ${CLAUDE_RUNNER_TOKEN:?set CLAUDE_RUNNER_TOKEN in .env (e.g. openssl rand -hex 32)}
@@ -114,6 +115,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       CLAUDE_BARE: ${CLAUDE_BARE:-false}  # --bare ignores the login; only for API-key setups
+      EXPERIMENTAL_OPTIMISATION: ${EXPERIMENTAL_OPTIMISATION:-true}  # also swaps the CLI's system prompt for a one-liner on image calls
       # OpenTelemetry export (metrics/logs) to YOUR collector. Off unless CLAUDE_CODE_ENABLE_TELEMETRY=1.
       # Each paper is a short-lived `claude -p` process, hence the 1s export interval and longer
       # shutdown flush. Prompt text and tool details are not exported unless you opt in with

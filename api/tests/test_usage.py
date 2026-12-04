@@ -124,3 +124,48 @@ def test_grader_usage_endpoint(client, monkeypatch):
     client.post("/auth/logout")
     login(client, "ta@x.io")
     assert client.post("/grader/usage").status_code == 403
+
+
+def _w(key, pct, status="allowed", resets="2030-01-01T12:00:00+00:00"):
+    return {"key": key, "used_percent": pct, "status": status, "resets_at": resets}
+
+
+def test_exhausted_until_looks_at_status_and_percent_and_ignores_past_resets():
+    from datetime import datetime, timezone
+
+    seen = datetime(2030, 1, 1, 10, 0, tzinfo=timezone.utc)
+    now = seen
+    assert usage.exhausted_until([_w("five_hour", 40.0)], seen, now) is None
+    assert usage.exhausted_until([_w("five_hour", 100.0)], seen, now).hour == 12
+    assert usage.exhausted_until([_w("five_hour", 30.0, "rejected")], seen, now).hour == 12
+    later = datetime(2030, 1, 1, 13, 0, tzinfo=timezone.utc)
+    assert usage.exhausted_until([_w("five_hour", 100.0)], seen, later) is None  # it has reset by now
+    both = [_w("five_hour", 100.0), _w("seven_day", 100.0, resets="2030-01-03T00:00:00+00:00")]
+    assert usage.exhausted_until(both, seen, now).day == 3  # the later of the exhausted windows
+    assert usage.exhausted_until([_w("five_hour", 100.0, resets=None)], seen, now).minute == 5  # unknown reset: 5 minutes
+
+
+def test_provider_remembers_the_limits_the_last_call_reported_and_the_worker_waits(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from app.config import Settings
+    from app.grader.claude_cli import ClaudeCliProvider, ExecResult
+    from app.jobs.worker import run_once
+
+    soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    prov = ClaudeCliProvider(experimental=True)
+    assert prov.blocked_until() is None
+    prov._note_quota(ExecResult(0, "", "", [_w("five_hour", 100.0, "rejected", soon)]))
+    assert prov.blocked_until() is not None
+    prov._note_quota(ExecResult(0, "", "", None))  # a call that reported nothing doesn't clear it
+    assert prov.blocked_until() is not None
+    # nothing is claimed while blocked: no session is even opened
+    def no_session():
+        raise AssertionError("the worker must not touch the queue while the limit is exhausted")
+    assert run_once(prov, None, Settings(), session_factory=no_session) is False
+    prov._note_quota(ExecResult(0, "", "", [_w("five_hour", 10.0, "allowed", soon)]))  # the window is usable again
+    assert prov.blocked_until() is None
+
+
+def test_other_providers_are_never_blocked():
+    assert FakeProvider().blocked_until() is None

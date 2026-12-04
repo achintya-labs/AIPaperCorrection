@@ -212,3 +212,28 @@ def test_paper_list_shows_how_many_questions_are_being_reevaluated(storage, clie
     assert listed() == 1
     run(storage)
     assert listed() == 0
+
+
+def test_forced_bulk_reevaluation_clears_ta_override_and_reopens_the_paper(storage, client):
+    exam_id, sid, grades = graded_paper(storage, client)
+    add_rubric_v2(exam_id)
+    with TestSession() as s:  # Q1 overridden by a TA, Q2 reviewed as is; the paper is complete
+        for g in s.query(Grade).filter_by(submission_id=sid).join(Question):
+            if g.question.number == "1":
+                g.status, g.final_score, g.final_feedback, g.reviewed_by = GradeStatus.overridden, 1.0, "ta text", 1
+            else:
+                g.status = GradeStatus.reviewed
+        s.get(Submission, sid).status = SubmissionStatus.reviewed
+        s.commit()
+    body = {"submission_ids": [sid], "question_numbers": ["1"]}
+    r = client.post("/submissions/bulk/regrade-questions", json=body)  # without force the TA's work is protected
+    assert r.json()["queued"] == 0 and r.json()["skipped"] == 1
+    assert client.post("/submissions/bulk/regrade-questions", json={**body, "force": True}).json()["queued"] == 1
+    run(storage)
+    with TestSession() as s:
+        by_q = {g.question.number: g for g in s.query(Grade).filter_by(submission_id=sid).join(Question)}
+        q1, q2 = by_q["1"], by_q["2"]
+        assert q1.status == GradeStatus.pending and q1.final_score is None and q1.final_feedback is None
+        assert q1.reviewed_by is None and q1.reviewed_at is None and q1.ai_score is not None
+        assert q2.status == GradeStatus.reviewed  # the other question keeps its review
+        assert s.get(Submission, sid).status == SubmissionStatus.ready_for_review

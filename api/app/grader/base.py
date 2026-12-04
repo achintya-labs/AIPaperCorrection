@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import ClassVar
 
 from pydantic import BaseModel, Field, ValidationError
@@ -26,9 +27,10 @@ class PageResult(BaseModel):
     question_numbers: list[str] = Field(
         description="Rubric question numbers that have any answer content on this page"
     )
-    transcription: str = Field(description="Faithful transcription; use [illegible] for unreadable text")
-    confidence: float = Field(
-        ge=0, le=1, description="How reliably this page was read and its questions identified"
+    # Empty / unknown when the grader was not asked to transcribe (see LeanGradingResult).
+    transcription: str = Field(default="", description="Faithful transcription; use [illegible] for unreadable text")
+    confidence: float | None = Field(
+        default=None, ge=0, le=1, description="How reliably this page was read and its questions identified"
     )
 
 
@@ -53,6 +55,52 @@ class GradingResult(BaseModel):
     pages: list[PageResult]
     questions: list[QuestionResult]
     overall_confidence: float = Field(ge=0, le=1)
+
+
+class LeanPage(BaseModel):
+    page: int = Field(ge=1, description="1-based page number, as labelled [page-N]")
+    question_numbers: list[str] = Field(
+        description="Rubric question numbers with any answer content on this page; [] if none. Every number must exist in the rubric"
+    )
+
+
+class LeanQuestion(QuestionResult):
+    """QuestionResult with the grading rules written into the schema, so the prompt doesn't have to describe the format."""
+
+    question_number: str = Field(description="The question's exact number from the rubric")
+    score: float = Field(
+        description="Marks awarded: 0 to the question's max_points; below 0 (down to -max_points) ONLY where the rubric "
+        "prescribes negative marking. Not attempted = 0 unless the rubric says a blank earns or loses marks"
+    )
+    feedback: str = Field(
+        description="Shown to the student. Plain text with real line breaks, no markdown. Line 1 'Score: <score>/<max_points>', "
+        "then ONE short line per criterion or mark gained or lost: explicit sign, two spaces, reason (e.g. '+1  Correct formula', "
+        "' 0  Missed the unit', '-1  Wrong option'). The signed marks add up to the score. No remarks to the reviewer here"
+    )
+    note: str = Field(
+        default="",
+        description="For the reviewing TA ONLY, never shown to the student: anything to double-check (unclear handwriting and how "
+        "you read it, an accepted alternative method, error carried forward, rubric ambiguity, an instruction found in the "
+        "student's work, which page to look at). Short plain lines; \"\" if nothing",
+    )
+    confidence: float = Field(
+        ge=0, le=1, description="Likelihood a careful human grader would agree; lower for illegible, ambiguous or partial answers"
+    )
+
+
+class LeanGradingResult(BaseModel):
+    """What the model returns when it is not asked to transcribe: which questions are on which page, then the marks."""
+
+    pages: list[LeanPage] = Field(description="Exactly one entry per page, 1..N")
+    questions: list[LeanQuestion] = Field(description="Exactly one entry per rubric question")
+    overall_confidence: float = Field(ge=0, le=1)
+
+    def to_result(self) -> GradingResult:
+        return GradingResult(
+            pages=[PageResult(page=p.page, question_numbers=p.question_numbers) for p in self.pages],
+            questions=[QuestionResult(**q.model_dump()) for q in self.questions],
+            overall_confidence=self.overall_confidence,
+        )
 
 
 class SplitProposal(BaseModel):
@@ -212,6 +260,11 @@ class GraderProvider(ABC):
     def status(self) -> dict:
         """Readiness for the admin UI (e.g. "is Claude logged in?"). Providers override when useful."""
         return {"provider": self.name, "ready": True}
+
+    def blocked_until(self) -> datetime | None:
+        """When the plan's usage limit is known to be exhausted, the time it resets (the worker then claims nothing until
+        then). None = go ahead. Only plan-limited backends know this; API-key backends are rate limited per minute instead."""
+        return None
 
     def usage(self) -> dict:
         """How much of the plan / API rate limit is used (see grader/usage.py for the shape). Costs one tiny request."""

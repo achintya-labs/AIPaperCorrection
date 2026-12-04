@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     # How much of each page's top the auto-split shows Claude (0.1 to 1.0). The roll number is normally near the
     # top; raise it (up to 1) if your papers put it lower. Taller crops mean fewer pages per image.
     split_top_fraction: float = Field(0.4, ge=0.1, le=1.0)
+    # Cheaper grading (EXPERIMENTAL_OPTIMISATION, on unless set to false): all pages in one message instead of one Read call each,
+    # no page transcription, a short prompt and the output format passed as a JSON schema. Applies to the Claude CLI providers.
+    experimental_optimisation: bool = True
     grader_timeout_seconds: int = 600
     grader_max_attempts: int = 2
     claude_bin: str = "claude"

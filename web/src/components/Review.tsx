@@ -271,10 +271,12 @@ export default function Review({ id }: { id: number }) {
           {current ? (
             <div className="sheet" ref={sheetRef} tabIndex={0} aria-label={`Scanned page ${page}, scrollable`}>
               <img src={`/api/submissions/${id}/pages/${page}/image`} alt={`Scanned page ${page}`} />
-              <details style={{ marginTop: ".5rem" }}>
-                <summary className="small">Claude's transcription of this page</summary>
-                <div className="transcript">{current.transcription || "(empty)"}</div>
-              </details>
+              {current.transcription && (
+                <details style={{ marginTop: ".5rem" }}>
+                  <summary className="small">Claude's transcription of this page</summary>
+                  <div className="transcript">{current.transcription}</div>
+                </details>
+              )}
             </div>
           ) : (
             <p className="muted">No page images yet.</p>

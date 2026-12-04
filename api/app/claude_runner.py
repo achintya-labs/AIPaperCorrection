@@ -16,7 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import get_settings
 from app.grader.base import GraderError
-from app.grader.claude_cli import ClaudeExecutor, ExecTimeout, LocalExecutor
+from app.grader.claude_cli import GRADER_SYSTEM_PROMPT, ClaudeExecutor, ExecTimeout, LocalExecutor
 
 FILE_NAME = re.compile(r"^(page-\d{1,4}\.png|sheet-\d{1,4}\.png|rubric\.json)$")
 MODEL_NAME = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,100}$")
@@ -34,7 +34,9 @@ def create_app(
     token = s.claude_runner_token if token is None else token
     if not token:
         raise RuntimeError("CLAUDE_RUNNER_TOKEN must be set; refusing to start an unauthenticated runner")
-    executor = executor or LocalExecutor(s.claude_bin, s.claude_bare)
+    executor = executor or LocalExecutor(
+        s.claude_bin, s.claude_bare, GRADER_SYSTEM_PROMPT if s.experimental_optimisation else None
+    )
     slots = threading.BoundedSemaphore(concurrency or s.claude_runner_concurrency)
     max_bytes = (max_request_mb or s.claude_runner_max_request_mb) * 1024 * 1024
     bearer = HTTPBearer(auto_error=False)
@@ -105,6 +107,6 @@ def create_app(
                 return JSONResponse({"detail": str(e)}, status_code=504)
             except GraderError as e:
                 return JSONResponse({"detail": str(e)}, status_code=502)
-        return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+        return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr, "quota": result.quota}
 
     return app
