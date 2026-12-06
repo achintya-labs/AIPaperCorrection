@@ -4,7 +4,7 @@ import type { Grade, RubricVersion, SubmissionDetail, User } from "../lib/types"
 import { can } from "../lib/access";
 import { confirmBox } from "../lib/dialog";
 import { pageScrollFor } from "../lib/dockedScroll";
-import { Alert, ConfidenceBadge, RegradeIcon, RubricBadge, StatusBadge, fmt } from "./ui";
+import { Alert, ConfidenceBadge, NextIcon, PrevIcon, RegradeIcon, RubricBadge, StatusBadge, fmt } from "./ui";
 
 interface Draft { score: string; feedback: string }
 const LOW = 0.35;
@@ -26,6 +26,14 @@ export default function Review({ id }: { id: number }) {
   // Re-evaluating a single question (admins): which grade has its panel open, and the rubric version chosen for it.
   const [canManage, setCanManage] = useState(false);
   const [versions, setVersions] = useState<RubricVersion[]>([]);
+  const [rubricModal, setRubricModal] = useState<Grade | null>(null);
+
+  useEffect(() => {
+    if (!rubricModal) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setRubricModal(null); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [rubricModal]);
 
   const load = useCallback(async (isAlive: () => boolean = () => true) => {
     try {
@@ -83,6 +91,7 @@ export default function Review({ id }: { id: number }) {
 
   // Wheel over either pane: move the page first until the panes reach the top of the window, then the pane.
   const gradesRef = useRef<HTMLElement>(null);
+  const gradeRefs = useRef<Record<number, HTMLElement | null>>({});
   const ready = detail !== null;
   const pageCount = detail?.pages.length ?? 0;
   useEffect(() => {
@@ -269,8 +278,21 @@ export default function Review({ id }: { id: number }) {
 
   const focusGrade = (g: Grade) => {
     setActiveGrade(g.id);
-    if (pageOf[g.question_number]) setPage(pageOf[g.question_number]);
+    if (!current?.question_numbers.includes(g.question_number) && pageOf[g.question_number]) {
+      setPage(pageOf[g.question_number]);
+    }
   };
+  const activeQuestion = detail.grades.find((g) => g.id === activeGrade)?.question_number ?? null;
+  const pageGrades = (current?.question_numbers ?? [])
+    .map((qn) => detail.grades.find((g) => g.question_number === qn))
+    .filter((g): g is Grade => g !== undefined);
+  const jumpToGrade = (g: Grade) => {
+    focusGrade(g);
+    gradeRefs.current[g.id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  const pageIdx = detail.pages.findIndex((p) => p.index === page);
+  const prevPage = pageIdx > 0 ? detail.pages[pageIdx - 1].index : null;
+  const nextPage = pageIdx >= 0 && pageIdx < detail.pages.length - 1 ? detail.pages[pageIdx + 1].index : null;
 
   const completeButton = (
     <button className="primary" onClick={complete} disabled={!editable || pending === 0 || busy !== null}
@@ -301,7 +323,6 @@ export default function Review({ id }: { id: number }) {
 
       {error && <Alert tone="bad">{error}</Alert>}
       {!editable && <Alert tone="warn">This paper is {detail.status.replace(/_/g, " ")}{detail.error ? `: ${detail.error}` : ""}. It can't be reviewed right now.</Alert>}
-      {editable && pending > 0 && <Alert>Grades below are Claude's suggestions. Check each against the page and approve or edit it — {pending} left.</Alert>}
 
       <div className="review">
         <section className="viewer card" aria-label="Scanned pages">
@@ -310,23 +331,66 @@ export default function Review({ id }: { id: number }) {
             {current && <ConfidenceBadge value={current.confidence} label="read" />}
           </div>
           <div className="thumbs" role="group" aria-label="Pages">
-            {detail.pages.map((p) => (
-              <button key={p.index} aria-pressed={p.index === page}
-                className={(p.confidence ?? 1) < LOW ? "low" : ""} onClick={() => setPage(p.index)}
-                title={p.question_numbers.length ? `Questions ${p.question_numbers.join(", ")}` : "No questions found"}>
-                {p.index}{p.question_numbers.length ? ` · Q${p.question_numbers.join(",")}` : ""}
-              </button>
-            ))}
+            {detail.pages.map((p) => {
+              const hasActive = activeQuestion !== null && p.question_numbers.includes(activeQuestion);
+              const cls = [
+                (p.confidence ?? 1) < LOW ? "low" : "",
+                activeQuestion !== null ? (hasActive ? "match" : "dim") : "",
+              ].filter(Boolean).join(" ");
+              return (
+                <button key={p.index} aria-pressed={p.index === page}
+                  className={cls} onClick={() => setPage(p.index)}
+                  title={p.question_numbers.length ? `Questions ${p.question_numbers.join(", ")}` : "No questions found"}>
+                  {p.index}{p.question_numbers.length ? ` · Q${p.question_numbers.join(",")}` : ""}
+                </button>
+              );
+            })}
           </div>
+          {pageGrades.length > 0 && (
+            <div className="page-questions" role="group" aria-label={`Questions on page ${page}`}>
+              <span className="small muted">On this page:</span>
+              {pageGrades.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  aria-pressed={activeGrade === g.id}
+                  onClick={() => jumpToGrade(g)}
+                  title={`Jump to Question ${g.question_number}`}
+                >
+                  Q{g.question_number}
+                </button>
+              ))}
+            </div>
+          )}
           {current ? (
-            <div className="sheet" ref={sheetRef} tabIndex={0} aria-label={`Scanned page ${page}, scrollable`}>
-              <img src={`/api/submissions/${id}/pages/${page}/image`} alt={`Scanned page ${page}`} />
-              {current.transcription && (
-                <details style={{ marginTop: ".5rem" }}>
-                  <summary className="small">Claude's transcription of this page</summary>
-                  <div className="transcript">{current.transcription}</div>
-                </details>
+            <div className="sheet-wrap">
+              {detail.pages.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className="page-nav prev"
+                    disabled={prevPage == null}
+                    aria-label="Previous page"
+                    title="Previous page"
+                    onClick={() => prevPage != null && setPage(prevPage)}
+                  >
+                    <PrevIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="page-nav next"
+                    disabled={nextPage == null}
+                    aria-label="Next page"
+                    title="Next page"
+                    onClick={() => nextPage != null && setPage(nextPage)}
+                  >
+                    <NextIcon />
+                  </button>
+                </>
               )}
+              <div className="sheet" ref={sheetRef} tabIndex={0} aria-label={`Scanned page ${page}, scrollable`}>
+                <img src={`/api/submissions/${id}/pages/${page}/image`} alt={`Scanned page ${page}`} />
+              </div>
             </div>
           ) : (
             <p className="muted">No page images yet.</p>
@@ -341,8 +405,9 @@ export default function Review({ id }: { id: number }) {
             const note = notes[g.id];
             const low = (g.ai_confidence ?? 1) < LOW && g.status === "pending";
             return (
-              <article key={g.id} className={`card grade ${activeGrade === g.id ? "active" : ""} ${low ? "low" : ""}`}
-                onClick={() => focusGrade(g)}>
+              <article key={g.id} ref={(el) => { gradeRefs.current[g.id] = el; }}
+                className={`card grade ${activeGrade === g.id ? "active" : ""} ${low ? "low" : ""}`}
+                onClick={() => focusGrade(g)} onFocus={() => focusGrade(g)}>
                 <div className="row between">
                   <h3 style={{ margin: 0 }}>Question {g.question_number} <span className="muted">· max {fmt(g.max_points)}</span></h3>
                   <div className="row">
@@ -353,12 +418,12 @@ export default function Review({ id }: { id: number }) {
                 </div>
                 {g.question_text && <p className="small muted" style={{ margin: ".35rem 0" }}>{g.question_text}</p>}
                 {(g.expected_answer || g.criteria.length > 0) && (
-                  <details className="small" onClick={(e) => e.stopPropagation()}>
-                    <summary>Rubric (version {g.rubric_version}){" "}
-                      <a href={`/admin/exams/${detail.exam_id}#rubric`} onClick={(e) => e.stopPropagation()}>all versions</a></summary>
-                    {g.expected_answer && <div className="multiline"><strong>Expected:</strong>{"\n"}{g.expected_answer}</div>}
-                    <ul>{g.criteria.map((c, i) => <li key={i}>{c.description} ({fmt(c.points)})</li>)}</ul>
-                  </details>
+                  <div className="small" style={{ margin: ".35rem 0" }}>
+                    <button type="button" className="link" onClick={() => setRubricModal(g)}>
+                      Rubric (version {g.rubric_version})
+                    </button>{" "}
+                    <a href={`/admin/exams/${detail.exam_id}#rubric`}>all versions</a>
+                  </div>
                 )}
                 <div className="small" style={{ margin: ".5rem 0" }}>
                   <strong>Claude:</strong> {fmt(g.ai_score)} pts
@@ -371,10 +436,10 @@ export default function Review({ id }: { id: number }) {
                   )}
                 </div>
 
-                <div onClick={(e) => e.stopPropagation()}>
+                <div>
                   <div className="grid2">
                     <div className="field">
-                      <label htmlFor={`s-${g.id}`}>Score</label>
+                      <label htmlFor={`s-${g.id}`}>Score (out of {fmt(g.max_points)})</label>
                       <input id={`s-${g.id}`} type="number" step="0.5" min={-g.max_points} max={g.max_points} value={d.score}
                         disabled={!editable} aria-invalid={!!err} onChange={(e) => setDraft(g, { score: e.target.value })} />
                       {err && <span className="small" style={{ color: "var(--bad)" }}>{err}</span>}
@@ -425,6 +490,41 @@ export default function Review({ id }: { id: number }) {
           </div>
         </section>
       </div>
+      {rubricModal && (
+        <div className="dialog-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setRubricModal(null); }}>
+          <div className="card dialog" role="dialog" aria-modal="true" aria-labelledby="rubric-modal-title">
+            <div className="row between">
+              <h2 id="rubric-modal-title" style={{ margin: 0 }}>
+                Question {rubricModal.question_number} · Rubric <span className="muted">v{rubricModal.rubric_version}</span>
+              </h2>
+              <span className="badge neutral">{fmt(rubricModal.max_points)} pts</span>
+            </div>
+            {rubricModal.question_text && (
+              <div className="small muted multiline">{rubricModal.question_text}</div>
+            )}
+            {rubricModal.expected_answer && (
+              <div>
+                <span className="field-label">Expected answer</span>
+                <div className="multiline small">{rubricModal.expected_answer}</div>
+              </div>
+            )}
+            {rubricModal.criteria.length > 0 && (
+              <div>
+                <span className="field-label">Grading criteria</span>
+                <ul className="small" style={{ margin: ".25rem 0 0", paddingLeft: "1.1rem" }}>
+                  {rubricModal.criteria.map((c, i) => (
+                    <li key={i}>{c.description} <span className="muted">({c.points > 0 ? "+" : ""}{fmt(c.points)})</span></li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="row between" style={{ marginTop: ".25rem" }}>
+              <a className="small" href={`/admin/exams/${detail.exam_id}#rubric`}>All versions</a>
+              <button type="button" className="primary" onClick={() => setRubricModal(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -73,9 +73,9 @@ class LeanQuestion(QuestionResult):
         "prescribes negative marking. Not attempted = 0 unless the rubric says a blank earns or loses marks"
     )
     feedback: str = Field(
-        description="Shown to the student. Plain text with real line breaks, no markdown. Line 1 'Score: <score>/<max_points>', "
-        "then ONE short line per criterion or mark gained or lost: explicit sign, two spaces, reason (e.g. '+1  Correct formula', "
-        "' 0  Missed the unit', '-1  Wrong option'). The signed marks add up to the score. No remarks to the reviewer here"
+        description="Shown to the student. Plain text with real line breaks, no markdown. ONE short line per criterion or mark gained or lost: "
+        "explicit sign, two spaces, reason (e.g. '+1  Correct formula', ' 0  Missed the unit', '-1  Wrong option'). The signed marks "
+        "add up to the score. Do not state the total (no 'Score: x/y' line; the score is its own field). No remarks to the reviewer here"
     )
     note: str = Field(
         default="",

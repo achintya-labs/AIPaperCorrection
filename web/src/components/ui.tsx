@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type { IconDefinition } from "@fortawesome/free-solid-svg-icons";
 import {
+  faChevronLeft,
+  faChevronRight,
   faClipboardCheck,
   faFileArrowDown,
   faMagnifyingGlass,
@@ -80,3 +82,5 @@ export function RegradeIcon() { return <FaIcon icon={faRotateRight} />; }
 export function TrashIcon() { return <FaIcon icon={faTrash} />; }
 export function EditIcon() { return <FaIcon icon={faPen} />; }
 export function SearchIcon() { return <FaIcon icon={faMagnifyingGlass} />; }
+export function PrevIcon() { return <FaIcon icon={faChevronLeft} />; }
+export function NextIcon() { return <FaIcon icon={faChevronRight} />; }

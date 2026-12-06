@@ -230,9 +230,9 @@ def test_negative_marks_are_accepted_down_to_minus_max():
 def test_note_is_optional_and_kept_separate_from_feedback():
     from app.grader.base import QuestionResult
 
-    q = QuestionResult(question_number="1", score=1, feedback="Score: 1/4", confidence=0.5)
+    q = QuestionResult(question_number="1", score=1, feedback="+1  Reason", confidence=0.5)
     assert q.note == ""  # models may omit it
-    q = QuestionResult(question_number="1", score=1, feedback="Score: 1/4", note="check page 2", confidence=0.5)
+    q = QuestionResult(question_number="1", score=1, feedback="+1  Reason", note="check page 2", confidence=0.5)
     assert q.note == "check page 2" and "check page 2" not in q.feedback
 
 
@@ -432,8 +432,8 @@ def _lean_answer(n_pages=2):
         "structured_output": {
             "pages": [{"page": i, "question_numbers": ["1"] if i == 1 else ["2a"]} for i in range(1, n_pages + 1)],
             "questions": [
-                {"question_number": "1", "score": 2, "feedback": "Score: 2/4", "confidence": 0.8},
-                {"question_number": "2a", "score": 3, "feedback": "Score: 3/6", "note": "check p2", "confidence": 0.7},
+                {"question_number": "1", "score": 2, "feedback": "+2  Reason", "confidence": 0.8},
+                {"question_number": "2a", "score": 3, "feedback": "+3  Reason", "note": "check p2", "confidence": 0.7},
             ],
             "overall_confidence": 0.75,
         },
