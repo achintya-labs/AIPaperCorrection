@@ -138,7 +138,14 @@ export default function Review({ id }: { id: number }) {
   };
 
   function replaceGrade(updated: Grade) {
-    setDetail((d) => d && { ...d, grades: d.grades.map((g) => (g.id === updated.id ? updated : g)) });
+    setDetail((d) => {
+      if (!d) return d;
+      const grades = d.grades.map((g) => (g.id === updated.id ? updated : g));
+      const status = d.status === "ready_for_review" || d.status === "reviewed"
+        ? (grades.some((g) => g.status === "pending") ? "ready_for_review" : "reviewed")
+        : d.status;
+      return { ...d, status, grades };
+    });
   }
 
   async function save(g: Grade, d: Draft) {
@@ -205,7 +212,50 @@ export default function Review({ id }: { id: number }) {
     }
   }
 
+  /** Reset: drop the edits in the box and, if the grade was approved or changed, take that back too (pending again). */
+  async function reset(g: Grade) {
+    if (g.status === "pending") {
+      setDrafts((all) => ({ ...all, [g.id]: baseline(g) }));
+      return;
+    }
+    setBusy(g.id);
+    setNotes((n) => { const { [g.id]: _, ...rest } = n; return rest; });
+    try {
+      const updated = await api<Grade>(`/grades/${g.id}/unapprove`, { method: "POST", json: { version: g.version } });
+      replaceGrade(updated);
+      setDrafts((all) => ({ ...all, [g.id]: baseline(updated) }));
+    } catch (e) {
+      const conflictCurrent =
+        e instanceof ApiError && e.status === 409 && typeof e.detail === "object" && e.detail !== null && "current" in e.detail
+          ? (e.detail as { current?: Grade }).current
+          : undefined;
+      if (conflictCurrent) {
+        replaceGrade(conflictCurrent);
+        setNotes((n) => ({
+          ...n,
+          [g.id]: {
+            tone: "warn",
+            text: `Someone else changed this grade first (now ${fmt(conflictCurrent.final_score)} pts). Review their edit and reset again if you still want to un-approve it.`,
+          },
+        }));
+      } else {
+        setNotes((n) => ({ ...n, [g.id]: { tone: "bad", text: errMsg(e) } }));
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function complete() {
+    const left = detail!.grades.filter((g) => g.status === "pending");
+    const dirtyLeft = left.filter((g) => isDirty(g));
+    if (!left.length || !(await confirmBox({
+      title: "Complete review?",
+      message: `${left.length} question(s) are not reviewed yet: ${left.map((g) => `Q${g.question_number}`).join(", ")}. ` +
+        "Completing will approve Claude's grade for each of them as it stands." +
+        (dirtyLeft.length ? `\n\nUnsaved edits on ${dirtyLeft.map((g) => `Q${g.question_number}`).join(", ")} will be discarded.` : ""),
+      confirmLabel: "Approve all and complete",
+    }))) return;
     setBusy("complete");
     try {
       await api(`/submissions/${id}/complete`, { method: "POST" });
@@ -223,9 +273,9 @@ export default function Review({ id }: { id: number }) {
   };
 
   const completeButton = (
-    <button className="primary" onClick={complete} disabled={!editable || pending > 0 || busy !== null || detail.status === "reviewed"}
-      title={pending ? `${pending} question(s) still need review` : ""}>
-      {detail.status === "reviewed" ? "Review complete" : "Complete review"}
+    <button className="primary" onClick={complete} disabled={!editable || pending === 0 || busy !== null}
+      title={pending ? `Approve the ${pending} remaining question(s)` : "Every question is reviewed"}>
+      {pending === 0 ? "Review complete" : "Complete review"}
     </button>
   );
 
@@ -353,7 +403,9 @@ export default function Review({ id }: { id: number }) {
                       onClick={() => save(g, { score: String(g.ai_score ?? 0), feedback: g.ai_feedback })}>
                       Approve AI grade
                     </button>
-                    <button className="link" disabled={!dirty} onClick={() => setDrafts((all) => ({ ...all, [g.id]: baseline(g) }))}>Reset</button>
+                    <button className="link" disabled={!editable || busy !== null || (!dirty && g.status === "pending")}
+                      title={g.status === "pending" ? "Discard your edits" : "Discard your edits and un-approve this grade"}
+                      onClick={() => reset(g)}>Reset</button>
                     {canManage && (
                       <button type="button" className="btn-icon-text" disabled={!editable || busy !== null || g.regrade_status === "queued" || g.regrade_status === "processing"}
                         title={`Re-evaluate this question on the latest rubric (v${latest ?? g.rubric_version})`}

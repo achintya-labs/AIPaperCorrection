@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app import pdf
@@ -133,6 +133,18 @@ def page_image(
     )
 
 
+def sync_status(db: Session, sub_id: int) -> None:
+    """A paper is reviewed exactly when it has grades and none is still pending; otherwise it is ready for review."""
+    sub = db.get(Submission, sub_id)
+    if sub is None or sub.status not in REVIEWABLE:
+        return
+    pending = db.scalar(
+        select(func.count()).select_from(Grade).where(Grade.submission_id == sub_id, Grade.status == GradeStatus.pending)
+    )
+    total = db.scalar(select(func.count()).select_from(Grade).where(Grade.submission_id == sub_id))
+    sub.status = SubmissionStatus.reviewed if total and not pending else SubmissionStatus.ready_for_review
+
+
 @router.patch("/grades/{grade_id}", response_model=GradeOut)
 def update_grade(
     grade_id: int,
@@ -170,6 +182,54 @@ def update_grade(
         )
         .execution_options(synchronize_session=False)
     )
+    if result.rowcount:
+        sync_status(db, sub.id)
+    db.commit()
+    db.refresh(grade)
+    if result.rowcount == 0:
+        raise HTTPException(
+            409,
+            detail={
+                "message": "This grade was changed by someone else. Review their edit and try again.",
+                "current": grade_out(grade).model_dump(mode="json"),
+            },
+        )
+    return grade_out(grade)
+
+
+class GradeReset(BaseModel):
+    version: int
+
+
+@router.post("/grades/{grade_id}/unapprove", response_model=GradeOut)
+def unapprove_grade(
+    grade_id: int,
+    body: GradeReset,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Take a grade back to Claude's suggestion, pending review again (the paper stops counting as reviewed)."""
+    grade = db.get(Grade, grade_id)
+    sub = grade and db.scalar(visible_submissions(user).where(Submission.id == grade.submission_id))
+    if not grade or not sub:
+        raise HTTPException(404, "Grade not found")
+    if sub.status not in REVIEWABLE:
+        raise HTTPException(409, f"Submission is {sub.status.value}; it can't be reviewed yet")
+    result = db.execute(
+        update(Grade)
+        .where(Grade.id == grade_id, Grade.version == body.version)
+        .values(
+            final_score=None,
+            final_feedback=None,
+            status=GradeStatus.pending,
+            reviewed_by=None,
+            reviewed_at=None,
+            version=Grade.version + 1,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount:
+        sync_status(db, sub.id)
     db.commit()
     db.refresh(grade)
     if result.rowcount == 0:
@@ -184,13 +244,23 @@ def update_grade(
 
 
 @router.post("/submissions/{submission_id}/complete", response_model=SubmissionOut)
-def complete_review(sub: Submission = Depends(get_visible_submission), db: Session = Depends(get_db)):
+def complete_review(
+    sub: Submission = Depends(get_visible_submission),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Approve every grade still pending as Claude marked it, which completes the review."""
     if sub.status not in REVIEWABLE:
         raise HTTPException(409, f"Submission is {sub.status.value}; it can't be completed")
     grades = db.scalars(select(Grade).where(Grade.submission_id == sub.id)).all()
-    pending = sum(g.status == GradeStatus.pending for g in grades)
-    if not grades or pending:
-        raise HTTPException(409, f"{pending or 'No'} grade(s) still need review")
+    if not grades:
+        raise HTTPException(409, "No grades to review")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for g in grades:
+        if g.status == GradeStatus.pending:
+            g.final_score, g.final_feedback = g.ai_score, g.ai_feedback
+            g.status, g.reviewed_by, g.reviewed_at = GradeStatus.reviewed, user.id, now
+            g.version += 1
     sub.status = SubmissionStatus.reviewed
     db.commit()
     return sub

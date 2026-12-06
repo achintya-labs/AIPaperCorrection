@@ -688,6 +688,19 @@
         "title": "GradeOut",
         "type": "object"
       },
+      "GradeReset": {
+        "properties": {
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "GradeReset",
+        "type": "object"
+      },
       "GradeStatus": {
         "enum": [
           "pending",
@@ -3196,6 +3209,59 @@
         ]
       }
     },
+    "/grades/{grade_id}/unapprove": {
+      "post": {
+        "description": "Take a grade back to Claude's suggestion, pending review again (the paper stops counting as reviewed).",
+        "operationId": "unapprove_grade_grades__grade_id__unapprove_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grade_id",
+            "required": true,
+            "schema": {
+              "title": "Grade Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GradeReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GradeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unapprove Grade",
+        "tags": [
+          "review"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "operationId": "health_health_get",
@@ -3729,6 +3795,7 @@
     },
     "/submissions/{submission_id}/complete": {
       "post": {
+        "description": "Approve every grade still pending as Claude marked it, which completes the review.",
         "operationId": "complete_review_submissions__submission_id__complete_post",
         "parameters": [
           {

@@ -527,9 +527,17 @@ values → `"overridden"`. On success `version` increases by 1 and `reviewed_by`
 
 Sequence diagram: [workflows.md#5](workflows.md#5-review-and-edit-conflicts).
 
+### `POST /grades/{grade_id}/unapprove`
+Any, scoped. Body `{"version": int}`. Takes a reviewed or edited grade back to Claude's suggestion: `final_*` and the reviewer are cleared,
+`status` is `pending` again and `version` goes up. A paper marked `reviewed` goes back to `ready_for_review`. **200** → `GradeOut`.
+**404**. **409** if the submission is not reviewable, or `version` is stale (body `{"message", "current"}` as for `PATCH /grades/{grade_id}`).
+
 ### `POST /submissions/{submission_id}/complete`
-Any, scoped. Marks the paper `reviewed`. Idempotent. **200** → `SubmissionOut`. **404**. **409** if the submission
-is not reviewable, has no grades, or any grade is still `pending` (`"2 grade(s) still need review"`).
+Any, scoped. Approves every grade still `pending` as Claude marked it (`final_*` = `ai_*`, reviewer = caller) and marks the paper `reviewed`.
+Idempotent. **200** → `SubmissionOut`. **404**. **409** if the submission is not reviewable or has no grades.
+
+A paper's status also follows its grades without this call: saving or approving the last pending grade makes it `reviewed`, and
+un-approving any grade makes it `ready_for_review` again.
 
 ### `GET /exams/{exam_id}/export.csv`
 Needs `papers.manage` (admin). `text/csv` download (`Content-Disposition: attachment; filename="exam-{id}-grades.csv"`).

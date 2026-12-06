@@ -118,18 +118,64 @@ def test_grade_access_rules(env):
     assert env.as_user("ta@x.io").patch(f"/grades/{g['id']}", json=body).status_code == 409
 
 
-def test_complete_requires_all_reviewed(env):
+def test_status_follows_grades_and_complete_approves_rest(env):
     ta = env.as_user("ta@x.io")
     grades = detail(ta, env.sid)["grades"]
-    assert ta.post(f"/submissions/{env.sid}/complete").status_code == 409
-    for g in grades:
+    g0 = grades[0]
+    ok = ta.patch(
+        f"/grades/{g0['id']}",
+        json={"version": g0["version"], "final_score": g0["ai_score"], "final_feedback": g0["ai_feedback"]},
+    ).json()
+    assert detail(ta, env.sid)["status"] == "ready_for_review"
+    # unapprove puts it back to pending
+    back = ta.post(f"/grades/{g0['id']}/unapprove", json={"version": ok["version"]})
+    assert back.status_code == 200 and back.json()["status"] == "pending" and back.json()["final_score"] is None
+    assert ta.post(f"/grades/{g0['id']}/unapprove", json={"version": ok["version"]}).status_code == 409  # stale
+    # reviewing every grade completes the paper by itself
+    for g in detail(ta, env.sid)["grades"]:
         ta.patch(
             f"/grades/{g['id']}",
             json={"version": g["version"], "final_score": g["ai_score"], "final_feedback": g["ai_feedback"]},
         )
+    d = detail(ta, env.sid)
+    assert d["status"] == "reviewed"
+    first = d["grades"][0]
+    ta.post(f"/grades/{first['id']}/unapprove", json={"version": first["version"]})
+    assert detail(ta, env.sid)["status"] == "ready_for_review"
+    # complete approves what is left
     r = ta.post(f"/submissions/{env.sid}/complete")
     assert r.status_code == 200 and r.json()["status"] == "reviewed"
+    assert all(g["status"] == "reviewed" for g in detail(ta, env.sid)["grades"])
     assert env.as_user("out@x.io").post(f"/submissions/{env.sid}/complete").status_code == 404
+
+
+def test_unapprove_access_rules_and_overridden_grade(env):
+    g = detail(env.admin, env.sid)["grades"][0]
+    body = {"version": g["version"]}
+    assert env.as_user("out@x.io").post(f"/grades/{g['id']}/unapprove", json=body).status_code == 404
+    assert env.as_user("ta@x.io").post("/grades/9999/unapprove", json=body).status_code == 404
+    ta = env.as_user("ta@x.io")
+    edited = ta.patch(
+        f"/grades/{g['id']}", json={"version": g["version"], "final_score": 0, "final_feedback": "changed"}
+    ).json()
+    assert edited["status"] == "overridden"
+    back = ta.post(f"/grades/{g['id']}/unapprove", json={"version": edited["version"]}).json()
+    assert (back["status"], back["final_score"], back["final_feedback"], back["reviewed_by"]) == ("pending", None, None, None)
+    with TestSession() as s:
+        s.get(Submission, env.sid).status = SubmissionStatus.queued
+        s.commit()
+    assert ta.post(f"/grades/{g['id']}/unapprove", json={"version": back["version"]}).status_code == 409
+    assert ta.post(f"/submissions/{env.sid}/complete").status_code == 409
+
+
+def test_complete_records_reviewer_and_is_idempotent(env):
+    ta = env.as_user("ta@x.io")
+    assert ta.post(f"/submissions/{env.sid}/complete").status_code == 200
+    d = detail(ta, env.sid)
+    assert d["status"] == "reviewed"
+    for g in d["grades"]:
+        assert g["status"] == "reviewed" and g["final_score"] == g["ai_score"] and g["reviewed_by"] is not None
+    assert ta.post(f"/submissions/{env.sid}/complete").status_code == 200
 
 
 def test_list_progress_fields(env):
