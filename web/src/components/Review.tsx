@@ -4,6 +4,8 @@ import type { Grade, RubricVersion, SubmissionDetail, User } from "../lib/types"
 import { can } from "../lib/access";
 import { confirmBox } from "../lib/dialog";
 import { pageScrollFor } from "../lib/dockedScroll";
+import { pageKeyDirection } from "../lib/pageKeys";
+import PdfViewer from "./PdfViewer";
 import { Alert, ConfidenceBadge, NextIcon, PrevIcon, RegradeIcon, RubricBadge, StatusBadge, fmt } from "./ui";
 
 interface Draft { score: string; feedback: string }
@@ -87,7 +89,7 @@ export default function Review({ id }: { id: number }) {
 
   // A new page starts at its top, not wherever the previous one was scrolled to.
   const sheetRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { sheetRef.current?.scrollTo({ top: 0 }); }, [page]);
+  useEffect(() => { sheetRef.current?.scrollTo({ top: 0, left: 0 }); }, [page]);
 
   // Wheel over either pane: move the page first until the panes reach the top of the window, then the pane.
   const gradesRef = useRef<HTMLElement>(null);
@@ -122,6 +124,22 @@ export default function Review({ id }: { id: number }) {
     detail?.pages.forEach((p) => p.question_numbers.forEach((q) => { m[q] ??= p.index; }));
     return m;
   }, [detail]);
+
+  // Left / Right turn the page. The handler reads the current page and dialog state through refs so the listener is added only once.
+  const turnRef = useRef<(dir: "prev" | "next") => void>(() => {});
+  const dialogOpenRef = useRef(false);
+  dialogOpenRef.current = rubricModal !== null;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const open = dialogOpenRef.current || document.querySelector(".dialog-backdrop") !== null;
+      const dir = pageKeyDirection(e, open);
+      if (!dir) return;
+      e.preventDefault();
+      turnRef.current(dir);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   if (error && !detail) return <Alert tone="bad">{error}</Alert>;
   if (!detail) return <p className="muted">Loading…</p>;
@@ -293,6 +311,10 @@ export default function Review({ id }: { id: number }) {
   const pageIdx = detail.pages.findIndex((p) => p.index === page);
   const prevPage = pageIdx > 0 ? detail.pages[pageIdx - 1].index : null;
   const nextPage = pageIdx >= 0 && pageIdx < detail.pages.length - 1 ? detail.pages[pageIdx + 1].index : null;
+  turnRef.current = (dir) => {
+    const to = dir === "prev" ? prevPage : nextPage;
+    if (to != null) setPage(to);
+  };
 
   const completeButton = (
     <button className="primary" onClick={complete} disabled={!editable || pending === 0 || busy !== null}
@@ -388,12 +410,10 @@ export default function Review({ id }: { id: number }) {
                   </button>
                 </>
               )}
-              <div className="sheet" ref={sheetRef} tabIndex={0} aria-label={`Scanned page ${page}, scrollable`}>
-                <img src={`/api/submissions/${id}/pages/${page}/image`} alt={`Scanned page ${page}`} />
-              </div>
+              <PdfViewer src={`/api/submissions/${id}/view.pdf`} page={page} scrollRef={sheetRef} label={`Scanned page ${page}`} />
             </div>
           ) : (
-            <p className="muted">No page images yet.</p>
+            <p className="muted">No pages yet.</p>
           )}
         </section>
 

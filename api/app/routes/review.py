@@ -4,7 +4,7 @@ import re
 import zipfile
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
@@ -418,6 +418,52 @@ def raw_submission_pdf(
     if not storage.exists(sub.pdf_path):
         raise HTTPException(404, "PDF not found")
     return _pdf_response(storage.read(sub.pdf_path), sub)
+
+
+def _parse_range(header: str, size: int) -> tuple[int, int] | None:
+    """A single `bytes=a-b`, `bytes=a-` or `bytes=-n` range as inclusive (start, end); None when it is malformed or unsatisfiable."""
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    if not m.group(1):  # the last n bytes
+        n = int(m.group(2))
+        if n == 0:
+            return None
+        return max(size - n, 0), size - 1
+    start = int(m.group(1))
+    end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+    return (start, end) if start <= end and start < size else None
+
+
+@router.get("/submissions/{submission_id}/view.pdf")
+def view_submission_pdf(
+    request: Request,
+    sub: Submission = Depends(get_visible_submission),
+    storage: Storage = Depends(get_storage),
+):
+    """The original scan for the review screen's viewer: shown inline, with byte ranges so the first page can paint before the
+    whole file has arrived. Graded or not, it is the scan exactly as uploaded."""
+    if not storage.exists(sub.pdf_path):
+        raise HTTPException(404, "PDF not found")
+    data = storage.read(sub.pdf_path)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600",
+        "Content-Disposition": "inline",
+    }
+    wanted = request.headers.get("range")
+    if wanted:
+        rng = _parse_range(wanted, len(data))
+        if rng is None:
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{len(data)}"})
+        start, end = rng
+        return Response(
+            data[start : end + 1],
+            status_code=206,
+            media_type="application/pdf",
+            headers={**headers, "Content-Range": f"bytes {start}-{end}/{len(data)}"},
+        )
+    return Response(data, media_type="application/pdf", headers=headers)
 
 
 @router.get("/submissions/{submission_id}/export.pdf")

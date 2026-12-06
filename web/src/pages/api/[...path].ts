@@ -28,7 +28,10 @@ export const ALL: APIRoute = async ({ request, params, url }) => {
     });
   }
   const out = new Headers(upstream.headers);
-  // fetch() already decoded the body, so these would now be wrong.
-  ["content-encoding", "content-length", "transfer-encoding"].forEach((h) => out.delete(h));
+  // fetch() already decoded the body, so these would now be wrong. The length is kept when nothing was decoded: the scan viewer
+  // (PDF.js) only asks for byte ranges of a file whose size it was told.
+  const decoded = out.has("content-encoding");
+  ["content-encoding", "transfer-encoding"].forEach((h) => out.delete(h));
+  if (decoded) out.delete("content-length");
   return new Response(upstream.body, { status: upstream.status, headers: out });
 };

@@ -557,6 +557,11 @@ curl -s -b jar -o grades.csv $API/exams/1/export.csv
 Any, scoped. The **original scan** exactly as uploaded (`application/pdf`), whether or not the paper is graded.
 **404** if missing, not yours, or PDF file not found.
 
+### `GET /submissions/{submission_id}/view.pdf`
+Any, scoped. The original scan for the review screen's viewer: `application/pdf`, `Content-Disposition: inline`, `Accept-Ranges: bytes`, cached privately for an hour. It works for
+a paper in any status (it is the upload, unannotated). A single `Range: bytes=a-b` (also `a-` and `-n`) answers **206** with `Content-Range`, so the viewer can paint the first page before the
+whole file has arrived; a malformed, multi-part or unsatisfiable range answers **416** with `Content-Range: bytes */<size>`. **404** missing paper, file, or out of scope.
+
 ### `GET /submissions/{submission_id}/export.pdf`
 Any, scoped. The **graded** PDF. If the paper is not graded yet (`uploaded`, `queued`, `grading` or `failed`) it returns
 the **original scan** instead, same as `raw.pdf`. Once graded (`ready_for_review` or `reviewed`) it downloads the PDF (`application/pdf`) with each page extended to the right so that

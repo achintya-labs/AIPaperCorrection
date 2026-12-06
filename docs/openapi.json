@@ -4060,6 +4060,47 @@
           "grading"
         ]
       }
+    },
+    "/submissions/{submission_id}/view.pdf": {
+      "get": {
+        "description": "The original scan for the review screen's viewer: shown inline, with byte ranges so the first page can paint before the\nwhole file has arrived. Graded or not, it is the scan exactly as uploaded.",
+        "operationId": "view_submission_pdf_submissions__submission_id__view_pdf_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "submission_id",
+            "required": true,
+            "schema": {
+              "title": "Submission Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "View Submission Pdf",
+        "tags": [
+          "review"
+        ]
+      }
     }
   }
 }

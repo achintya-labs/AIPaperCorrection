@@ -36,7 +36,7 @@ def env(client, tmp_path):
         return c
 
     login(client, "admin@x.io")
-    return type("Env", (), {"sid": sid, "exam_id": exam_id, "as_user": staticmethod(as_user), "admin": client})
+    return type("Env", (), {"sid": sid, "exam_id": exam_id, "as_user": staticmethod(as_user), "admin": client, "storage": storage})
 
 
 def detail(c, sid):
@@ -176,6 +176,36 @@ def test_complete_records_reviewer_and_is_idempotent(env):
     for g in d["grades"]:
         assert g["status"] == "reviewed" and g["final_score"] == g["ai_score"] and g["reviewed_by"] is not None
     assert ta.post(f"/submissions/{env.sid}/complete").status_code == 200
+
+
+def test_view_pdf_inline_with_byte_ranges(env):
+    ta = env.as_user("ta@x.io")
+    full = ta.get(f"/submissions/{env.sid}/view.pdf")
+    assert full.status_code == 200 and full.content.startswith(b"%PDF")
+    assert full.headers["content-type"] == "application/pdf"
+    assert full.headers["content-disposition"] == "inline" and full.headers["accept-ranges"] == "bytes"
+    n = len(full.content)
+    part = ta.get(f"/submissions/{env.sid}/view.pdf", headers={"Range": "bytes=0-9"})
+    assert part.status_code == 206 and part.content == full.content[:10]
+    assert part.headers["content-range"] == f"bytes 0-9/{n}"
+    tail = ta.get(f"/submissions/{env.sid}/view.pdf", headers={"Range": "bytes=-5"})
+    assert tail.status_code == 206 and tail.content == full.content[-5:]
+    open_ended = ta.get(f"/submissions/{env.sid}/view.pdf", headers={"Range": f"bytes={n - 3}-"})
+    assert open_ended.status_code == 206 and open_ended.content == full.content[-3:]
+    clipped = ta.get(f"/submissions/{env.sid}/view.pdf", headers={"Range": f"bytes={n - 2}-{n + 100}"})
+    assert clipped.status_code == 206 and clipped.headers["content-range"] == f"bytes {n - 2}-{n - 1}/{n}"
+    for bad in (f"bytes={n}-", "bytes=5-2", "bytes=-0", "bytes=-", "items=0-1", "bytes=0-1,4-5"):
+        r = ta.get(f"/submissions/{env.sid}/view.pdf", headers={"Range": bad})
+        assert r.status_code == 416 and r.headers["content-range"] == f"bytes */{n}", bad
+
+
+def test_view_pdf_scoping_and_missing_file(env):
+    assert env.as_user("out@x.io").get(f"/submissions/{env.sid}/view.pdf").status_code == 404
+    assert env.admin.get("/submissions/9999/view.pdf").status_code == 404
+    with TestSession() as s:
+        path = s.get(Submission, env.sid).pdf_path
+    env.storage.delete(path)
+    assert env.admin.get(f"/submissions/{env.sid}/view.pdf").status_code == 404
 
 
 def test_list_progress_fields(env):
