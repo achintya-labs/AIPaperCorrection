@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, anchoredScroll, capScale, clampZoom, pinchZoom, wheelZoom } from "../lib/pdfZoom";
+import { MAX_ZOOM, MIN_ZOOM, anchoredScroll, capScale, clampZoom, pinchZoom, wheelZoom } from "../lib/pdfZoom";
 
 // The scan, one page at a time, drawn from the original PDF with PDF.js (loaded on demand, so it is only fetched on the review screen).
 // Zoom is relative to "fit the pane's width". The page is resized at once with CSS and redrawn sharply a moment later, into a hidden
@@ -140,13 +140,21 @@ export default function PdfViewer({ src, page, scrollRef, label }: {
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const pinch = useRef<{ dist: number; zoom: number } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [pannable, setPannable] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || status !== "ready") { setPannable(false); return; }
+    setPannable(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+  }, [scrollRef, status, width, zoom, aspect, page]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = scrollRef.current;
     if (!el) return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (e.pointerType === "mouse") {
-      if (e.button !== 0 || zoomRef.current <= MIN_ZOOM) return;
+      if (e.button !== 0) return;
+      if (el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1) return;
       const r = el.getBoundingClientRect();
       if (e.target === el && (e.clientX - r.left > el.clientWidth || e.clientY - r.top > el.clientHeight)) return;
       drag.current = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop };
@@ -192,39 +200,28 @@ export default function PdfViewer({ src, page, scrollRef, label }: {
   const turning = status === "ready" && shownPage !== page; // another page is being drawn; the old one stays until it is ready
 
   return (
-    <>
-      {status === "ready" && (
-        <div className="zoom-bar" role="group" aria-label="Zoom">
-          <button type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= MIN_ZOOM} onClick={() => applyZoom(zoom / ZOOM_STEP)}>−</button>
-          <button type="button" className="zoom-level" title="Fit to width" disabled={zoom === MIN_ZOOM} onClick={() => applyZoom(MIN_ZOOM)}>
-            {Math.round(zoom * 100)}%
-          </button>
-          <button type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => applyZoom(zoom * ZOOM_STEP)}>+</button>
+    <div
+      className={`sheet pdf-sheet${zoom > MIN_ZOOM ? " zoomed" : ""}${pannable ? " pannable" : ""}${dragging ? " dragging" : ""}`}
+      ref={scrollRef}
+      tabIndex={0}
+      aria-label={`${label}, scrollable`}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onDoubleClick={onDoubleClick}
+    >
+      {status === "loading" && <div className="pdf-state" role="status">Loading scan…</div>}
+      {status === "error" && (
+        <div className="pdf-state" role="alert">
+          <p>The scan could not be loaded.</p>
+          <button type="button" onClick={() => setAttempt((a) => a + 1)}>Retry</button>
         </div>
       )}
-      <div
-        className={`sheet pdf-sheet${zoom > MIN_ZOOM ? " zoomed" : ""}${dragging ? " dragging" : ""}`}
-        ref={scrollRef}
-        tabIndex={0}
-        aria-label={`${label}, scrollable`}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
-        onDoubleClick={onDoubleClick}
-      >
-        {status === "loading" && <div className="pdf-state" role="status">Loading scan…</div>}
-        {status === "error" && (
-          <div className="pdf-state" role="alert">
-            <p>The scan could not be loaded.</p>
-            <button type="button" onClick={() => setAttempt((a) => a + 1)}>Retry</button>
-          </div>
-        )}
-        <div className="pdf-page" style={{ width: cssW, height: cssW * aspect, display: status === "ready" ? "block" : "none" }}>
-          <canvas ref={canvasRef} role="img" aria-label={label} />
-          {turning && <div className="pdf-busy" role="status">Loading page…</div>}
-        </div>
+      <div className="pdf-page" style={{ width: cssW, height: cssW * aspect, display: status === "ready" ? "block" : "none" }}>
+        <canvas ref={canvasRef} role="img" aria-label={label} />
+        {turning && <div className="pdf-busy" role="status">Loading page…</div>}
       </div>
-    </>
+    </div>
   );
 }

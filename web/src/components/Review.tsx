@@ -3,7 +3,6 @@ import { api, ApiError, errMsg } from "../lib/api";
 import type { Grade, RubricVersion, SubmissionDetail, User } from "../lib/types";
 import { can } from "../lib/access";
 import { confirmBox } from "../lib/dialog";
-import { pageScrollFor } from "../lib/dockedScroll";
 import { pageKeyDirection } from "../lib/pageKeys";
 import PdfViewer from "./PdfViewer";
 import { Alert, ConfidenceBadge, NextIcon, PrevIcon, RegradeIcon, RubricBadge, StatusBadge, fmt } from "./ui";
@@ -91,33 +90,23 @@ export default function Review({ id }: { id: number }) {
   const sheetRef = useRef<HTMLDivElement>(null);
   useEffect(() => { sheetRef.current?.scrollTo({ top: 0, left: 0 }); }, [page]);
 
-  // Wheel over either pane: move the page first until the panes reach the top of the window, then the pane.
-  const gradesRef = useRef<HTMLElement>(null);
   const gradeRefs = useRef<Record<number, HTMLElement | null>>({});
-  const ready = detail !== null;
-  const pageCount = detail?.pages.length ?? 0;
-  useEffect(() => {
-    const panes = [sheetRef.current, gradesRef.current].filter((p): p is HTMLElement => p !== null);
-    const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey) return; // pinch / ctrl-wheel zoom
-      const pane = e.currentTarget as HTMLElement;
-      const by = pageScrollFor({
-        deltaY: e.deltaY,
-        deltaMode: e.deltaMode,
-        paneScrollTop: pane.scrollTop,
-        pageY: window.scrollY,
-        pageMax: document.documentElement.scrollHeight - window.innerHeight,
-        viewportH: window.innerHeight,
-        nested: getComputedStyle(pane).overflowY !== "visible",
-      });
-      if (by) {
-        e.preventDefault();
-        window.scrollBy({ top: by });
-      }
-    };
-    panes.forEach((p) => p.addEventListener("wheel", onWheel, { passive: false }));
-    return () => panes.forEach((p) => p.removeEventListener("wheel", onWheel));
-  }, [ready, pageCount]);
+  const thumbsRef = useRef<HTMLDivElement>(null);
+  const thumbRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const pageQsRef = useRef<HTMLDivElement>(null);
+  const pageQRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const hasDetail = detail !== null;
+
+  const keepInBar = (bar: HTMLElement | null, item: HTMLElement | null | undefined) => {
+    if (!bar || !item) return;
+    const left = item.offsetLeft;
+    const right = left + item.offsetWidth;
+    if (left < bar.scrollLeft) bar.scrollTo({ left: Math.max(0, left - 8), behavior: "smooth" });
+    else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollTo({ left: right - bar.clientWidth + 8, behavior: "smooth" });
+  };
+
+  useEffect(() => { if (hasDetail) keepInBar(thumbsRef.current, thumbRefs.current[page]); }, [page, hasDetail]);
+  useEffect(() => { if (hasDetail && activeGrade != null) keepInBar(pageQsRef.current, pageQRefs.current[activeGrade]); }, [activeGrade, page, hasDetail]);
 
   const pageOf = useMemo(() => {
     const m: Record<string, number> = {};
@@ -141,8 +130,8 @@ export default function Review({ id }: { id: number }) {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  if (error && !detail) return <Alert tone="bad">{error}</Alert>;
-  if (!detail) return <p className="muted">Loading…</p>;
+  if (error && !detail) return <div className="review-screen"><Alert tone="bad">{error}</Alert></div>;
+  if (!detail) return <div className="review-screen"><p className="muted">Loading…</p></div>;
 
   const editable = detail.status === "ready_for_review" || detail.status === "reviewed";
   const current = detail.pages.find((p) => p.index === page);
@@ -324,22 +313,29 @@ export default function Review({ id }: { id: number }) {
   );
 
   return (
-    <div className="stack">
-      <div className="row between">
-        <div>
-          <a href="/" className="small">← My queue</a>
-          <h1 style={{ margin: ".25rem 0 0" }}>
+    <div className="review-screen">
+      <div className="review-bar">
+        <div className="review-bar-left">
+          <a href="/" className="small" style={{ whiteSpace: "nowrap" }}>← My queue</a>
+          <h1 className="review-title">
             {detail.student.external_id}
             {detail.student.name && <span className="muted"> · {detail.student.name}</span>}
           </h1>
-        </div>
-        <div className="row">
           <StatusBadge status={detail.status} />
           <ConfidenceBadge value={detail.overall_confidence} label="overall" />
           <RubricBadge versions={detail.rubric_versions} latest={latest} />
-          <strong>{fmt(total)} / {fmt(maxTotal)} pts</strong>
-          <a className="btn" href={`/api/submissions/${id}/export.pdf`}>Export PDF</a>
-          {completeButton}
+        </div>
+        <a className="brand review-brand" href="/" title="Back to My queue">
+          <img src="/favicon.svg" alt="" width="20" height="20" />
+          <span>Paper Grader</span>
+        </a>
+        <div className="review-bar-right">
+          <strong className="small">{fmt(total)} / {fmt(maxTotal)} pts</strong>
+          <span className="small muted">{pending ? `${pending} left to check` : "all checked"}</span>
+          <div className="row" style={{ gap: ".55rem" }}>
+            <a className="btn btn-compact" href={`/api/submissions/${id}/export.pdf`}>Export PDF</a>
+            {completeButton}
+          </div>
         </div>
       </div>
 
@@ -348,32 +344,32 @@ export default function Review({ id }: { id: number }) {
 
       <div className="review">
         <section className="viewer card" aria-label="Scanned pages">
-          <div className="row between">
-            <h2 style={{ margin: 0 }}>Page {page} of {detail.pages.length}</h2>
-            {current && <ConfidenceBadge value={current.confidence} label="read" />}
-          </div>
-          <div className="thumbs" role="group" aria-label="Pages">
-            {detail.pages.map((p) => {
-              const hasActive = activeQuestion !== null && p.question_numbers.includes(activeQuestion);
-              const cls = [
-                (p.confidence ?? 1) < LOW ? "low" : "",
-                activeQuestion !== null ? (hasActive ? "match" : "dim") : "",
-              ].filter(Boolean).join(" ");
-              return (
-                <button key={p.index} aria-pressed={p.index === page}
-                  className={cls} onClick={() => setPage(p.index)}
-                  title={p.question_numbers.length ? `Questions ${p.question_numbers.join(", ")}` : "No questions found"}>
-                  {p.index}{p.question_numbers.length ? ` · Q${p.question_numbers.join(",")}` : ""}
-                </button>
-              );
-            })}
+          <div className="thumbs-row">
+            <div className="thumbs" ref={thumbsRef} role="group" aria-label="Pages">
+              {detail.pages.map((p) => {
+                const hasActive = activeQuestion !== null && p.question_numbers.includes(activeQuestion);
+                const cls = [
+                  (p.confidence ?? 1) < LOW ? "low" : "",
+                  activeQuestion !== null ? (hasActive ? "match" : "dim") : "",
+                ].filter(Boolean).join(" ");
+                return (
+                  <button key={p.index} ref={(el) => { thumbRefs.current[p.index] = el; }} aria-pressed={p.index === page}
+                    className={cls} onClick={() => setPage(p.index)}
+                    title={p.question_numbers.length ? `Questions ${p.question_numbers.join(", ")}` : "No questions found"}>
+                    {p.index}{p.question_numbers.length ? ` · Q${p.question_numbers.join(",")}` : ""}
+                  </button>
+                );
+              })}
+            </div>
+            {current && <ConfidenceBadge value={current.confidence} />}
           </div>
           {pageGrades.length > 0 && (
-            <div className="page-questions" role="group" aria-label={`Questions on page ${page}`}>
+            <div className="page-questions" ref={pageQsRef} role="group" aria-label={`Questions on page ${page}`}>
               <span className="small muted">On this page:</span>
               {pageGrades.map((g) => (
                 <button
                   key={g.id}
+                  ref={(el) => { pageQRefs.current[g.id] = el; }}
                   type="button"
                   aria-pressed={activeGrade === g.id}
                   onClick={() => jumpToGrade(g)}
@@ -417,7 +413,7 @@ export default function Review({ id }: { id: number }) {
           )}
         </section>
 
-        <section className="stack grades" aria-label="Grades" ref={gradesRef}>
+        <section className="stack grades" aria-label="Grades">
           {detail.grades.map((g) => {
             const d = drafts[g.id];
             const err = scoreError(g);
@@ -504,10 +500,6 @@ export default function Review({ id }: { id: number }) {
               </article>
             );
           })}
-          <div className="card row between grades-footer">
-            <span><strong>{fmt(total)} / {fmt(maxTotal)} pts</strong> · {pending ? `${pending} left to check` : "all checked"}</span>
-            {completeButton}
-          </div>
         </section>
       </div>
       {rubricModal && (

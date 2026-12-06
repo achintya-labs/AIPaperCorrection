@@ -6,8 +6,8 @@ import { can } from "../lib/access";
 
 const [ghW, ghH, , , ghPath] = faGithub.icon;
 
-interface Props { title: string; wide?: boolean }
-const { title, wide = false } = Astro.props;
+interface Props { title: string; wide?: boolean; chrome?: boolean }
+const { title, wide = false, chrome = true } = Astro.props;
 const user = Astro.locals.user;
 const path = Astro.url.pathname;
 // Burned into the image at build time (APP_VERSION); "dev" outside a release.
@@ -22,7 +22,7 @@ const version = process.env.APP_VERSION || "dev";
     <title>{title} · Paper Grader</title>
   </head>
   <body>
-    {user && (
+    {chrome && user && (
       <header class="topbar">
         <a class="brand" href="/">
           <img src="/favicon.svg" alt="" width="22" height="22" />
@@ -49,21 +49,23 @@ const version = process.env.APP_VERSION || "dev";
         </div>
       </header>
     )}
-    <main class:list={["container", { wide }]}>
+    <main class:list={["container", { wide, "review-main": !chrome }]}>
       <slot />
     </main>
-    <footer class="site-footer">
-      <span>Designed by Achintya Raghavan</span>
-      <span aria-hidden="true">·</span>
-      <a href="https://github.com/achintya-labs/AIPaperCorrection" target="_blank" rel="noopener noreferrer">
-        <svg viewBox={`0 0 ${ghW} ${ghH}`} fill="currentColor" aria-hidden="true">
-          <path d={Array.isArray(ghPath) ? ghPath.join(" ") : ghPath} />
-        </svg>
-        <span>GitHub</span>
-      </a>
-      <span aria-hidden="true">·</span>
-      <span class="muted" title="The release this app was built from">{version}</span>
-    </footer>
+    {chrome && (
+      <footer class="site-footer">
+        <span>Designed by Achintya Raghavan</span>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/achintya-labs/AIPaperCorrection" target="_blank" rel="noopener noreferrer">
+          <svg viewBox={`0 0 ${ghW} ${ghH}`} fill="currentColor" aria-hidden="true">
+            <path d={Array.isArray(ghPath) ? ghPath.join(" ") : ghPath} />
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <span aria-hidden="true">·</span>
+        <span class="muted" title="The release this app was built from">{version}</span>
+      </footer>
+    )}
     <DialogHost client:load />
     <script>
       // Ends the sign-in session for real (the API asks Tinyauth to log out and clears its cookie), then goes back to the app: the gateway
