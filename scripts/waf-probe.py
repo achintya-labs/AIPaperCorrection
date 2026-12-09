@@ -114,12 +114,15 @@ for mb in ((14, 30, 100) if not os.environ.get("SKIP_BIG") else (14,)):
 for nm in ("Database Systems: SELECT / UNION / JOIN", "Signals and Systems -- 50% | Set A/B", 'O\'Reilly\'s "Quiz" (draft)'):
     add(f"exam name: {nm[:30]}", "POST", "/api/exams", json={"name": nm})
     add(f"student name: {nm[:30]}", "PATCH", "/api/students/3", json={"external_id": "EE24B019", "name": nm})
+add("password with SQL, HTML and shell characters", "POST", "/api/auth/password",
+    json={"current_password": "p'\"; DROP TABLE users;-- <script>alert(1)</script> ../../etc/passwd $(id)",
+          "new_password": "x' OR '1'='1' UNION SELECT 1,2 -- &| `id` {{7*7}}"})
 add("control: attack-like student name (stays blocked)", "POST", "/api/exams/1/imports/auto-split/" + "a" * 32 + "/commit",
     json={"items": [{"student_external_id": "EE24B019", "student_name": "Bob'; DROP TABLE x;--", "first_page": 1, "last_page": 2, "ta_ids": [1]}]})
 add("GET submissions filter", "GET", "/api/submissions?exam_id=1&status=ready_for_review")
 add("GET export zip ids", "GET", "/api/exams/1/export.zip?ids=" + ",".join(str(n) for n in range(1, 400)))
 add("GET export zip raw", "GET", "/api/exams/1/export.zip?raw=true&ids=3,4")
-add("GET export.csv", "GET", "/api/exams/1/export.csv")
+add("GET export.tsv", "GET", "/api/exams/1/export.tsv")
 add("GET page image", "GET", "/api/submissions/5/pages/2/image")
 add("GET auto-split thumb", "GET", "/api/exams/1/imports/auto-split/" + "a" * 32 + "/pages/3/thumb")
 add("GET detail", "GET", "/api/submissions/5/detail")

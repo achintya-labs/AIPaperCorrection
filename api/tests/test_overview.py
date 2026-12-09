@@ -138,7 +138,7 @@ def test_ta_is_refused_everything_else_on_an_exam(client):
     assert ta.post(f"/exams/{exam_id}/imports", files={"files": ("1.pdf", b"x", "application/pdf")}).status_code == 403
     assert ta.post(f"/exams/{exam_id}/queue").status_code == 403
     assert ta.post("/submissions/bulk/grade", json={"submission_ids": [1]}).status_code == 403
-    assert ta.get(f"/exams/{exam_id}/export.csv").status_code == 403
+    assert ta.get(f"/exams/{exam_id}/export.tsv").status_code == 403
     assert ta.get(f"/exams/{exam_id}/export.zip").status_code == 403
     assert ta.get("/students").status_code == 403
 

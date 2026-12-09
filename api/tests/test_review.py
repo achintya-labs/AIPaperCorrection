@@ -220,7 +220,11 @@ def test_list_progress_fields(env):
     assert (after["score_total"], after["max_score"]) == (4.0, 10.0)
 
 
-def test_export_csv(env):
+def tsv_rows(text):
+    return list(csv.reader(io.StringIO(text), delimiter="\t"))
+
+
+def test_export_tsv(env):
     with TestSession() as s:
         s.get(Student, 1).external_id = "=cmd|calc"
         s.get(Student, 1).name = "Ann"
@@ -229,17 +233,37 @@ def test_export_csv(env):
     g = detail(ta, env.sid)["grades"][0]
     ta.patch(f"/grades/{g['id']}", json={"version": 1, "final_score": 4, "final_feedback": "x"})
 
-    r = env.admin.get(f"/exams/{env.exam_id}/export.csv")
-    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
-    rows = list(csv.reader(io.StringIO(r.text)))
+    r = env.admin.get(f"/exams/{env.exam_id}/export.tsv")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/tab-separated-values")
+    assert f"exam-{env.exam_id}-grades.tsv" in r.headers["content-disposition"]
+    rows = tsv_rows(r.text)
     assert rows[0] == ["student_id", "name", "Q1", "Q2", "total", "status", "graders", "Q1 feedback", "Q2 feedback"]
     # Q1 = TA's 4 (final beats AI's 2), Q2 = AI's 3 (untouched); formula-looking id is neutralised.
     assert rows[1][:5] == ["'=cmd|calc", "Ann", "4", "3", "7"]
     assert rows[1][5] == "ready_for_review" and "ta@x.io" in rows[1][6]
     # Feedback follows the same rule as the score: the TA's text where they wrote some, Claude's otherwise.
     assert rows[1][7] == "x" and rows[1][8] == "Fake grader: half marks."
-    assert env.as_user("ta@x.io").get(f"/exams/{env.exam_id}/export.csv").status_code == 403
-    assert env.admin.get("/exams/999/export.csv").status_code == 404
+    assert env.as_user("ta@x.io").get(f"/exams/{env.exam_id}/export.tsv").status_code == 403
+    assert env.admin.get("/exams/999/export.tsv").status_code == 404
+    assert env.admin.get(f"/exams/{env.exam_id}/export.csv").status_code == 404  # the old name is gone
+
+
+def test_export_tsv_keeps_one_row_per_paper_whatever_the_comments_hold(env):
+    """Commas, quotes, tabs and line breaks in names and feedback must not move a cell or split a row."""
+    with TestSession() as s:
+        s.get(Student, 1).name = 'Ann, "A."\tLee'
+        s.commit()
+    ta = env.as_user("ta@x.io")
+    g = detail(ta, env.sid)["grades"][0]
+    nasty = 'Good, but\r\n+1\tformula  \n\n-1 "quoted", missing unit'
+    ta.patch(f"/grades/{g['id']}", json={"version": 1, "final_score": 1, "final_feedback": nasty})
+    text = env.admin.get(f"/exams/{env.exam_id}/export.tsv").text
+    assert len(text.rstrip("\n").split("\n")) == 2  # a header and one paper: no embedded line break
+    for line in text.rstrip("\n").split("\n"):
+        assert len(line.split("\t")) == 9  # no embedded tab either: a plain split reads every cell
+    rows = tsv_rows(text)
+    assert rows[1][1] == 'Ann, "A." Lee'
+    assert rows[1][7] == 'Good, but | +1 formula | -1 "quoted", missing unit'
 
 
 def test_export_submission_pdf(env):
@@ -343,7 +367,7 @@ def test_reviewer_note_is_visible_to_the_ta_but_never_exported(env):
     with fitz.open(stream=r.content, filetype="pdf") as doc:
         assert "Reviewer note" not in "".join(p.get_text() for p in doc)  # not in the student-facing PDF
 
-    csv_text = env.admin.get(f"/exams/{env.exam_id}/export.csv").text
+    csv_text = env.admin.get(f"/exams/{env.exam_id}/export.tsv").text
     assert "Reviewer note" not in csv_text
 
 

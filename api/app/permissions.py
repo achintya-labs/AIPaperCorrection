@@ -26,7 +26,7 @@ class Permission(str, Enum):
     tab_advanced = "tab.advanced"  # rename, grading model
     # Actions that are not a tab
     overview_export = "overview.export"  # download the overview statistics
-    papers_manage = "papers.manage"  # grade, regrade, assign TAs, delete papers, edit students, export CSV/ZIP of papers
+    papers_manage = "papers.manage"  # grade, regrade, assign TAs, delete papers, edit students, export TSV/ZIP of papers
     rubric_edit = "rubric.edit"  # write rubric versions, print the rubric PDF
 
 

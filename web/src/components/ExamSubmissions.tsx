@@ -244,7 +244,7 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
         <h2 style={{ margin: 0 }}>Papers</h2>
         {canManage && <div className="row">
           <button type="button" className="primary" disabled={busy} onClick={queueWaiting} title="Grade every paper that is uploaded or failed">Grade all ungraded</button>
-          <a className="btn" href={`/api/exams/${examId}/export.csv`}>Export grades (CSV)</a>
+          <a className="btn" href={`/api/exams/${examId}/export.tsv`}>Export grades (TSV)</a>
           <a className="btn" href={`/api/exams/${examId}/export.zip?raw=true`} title="The original scans of every paper, graded or not">Export raw PDFs (ZIP)</a>
           <a className="btn" href={`/api/exams/${examId}/export.zip`}>Export PDFs (ZIP)</a>
         </div>}

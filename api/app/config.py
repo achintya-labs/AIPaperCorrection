@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     ldap_admin_group: str = "papergrader_admins"
     ldap_ta_group: str = "papergrader_tas"
     ldap_cache_seconds: int = 30
+    # People may change their own LDAP password on the Account page (PASSWORD_CHANGE_ENABLED=false turns it off; they then use LLDAP).
+    password_change_enabled: bool = True
 
     bootstrap_admin_email: str = ""
 

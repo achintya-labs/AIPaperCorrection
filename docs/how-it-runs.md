@@ -107,12 +107,16 @@ browser -> gateway (Caddy + Coraza WAF + OWASP CRS) -> tinyauth (login: LDAP use
 - **Who is signed in, and who may use the app.** The browser holds Tinyauth's session cookie. For every request the API forwards that cookie to
   Tinyauth (`GET /api/context/user`) and believes only the answer: an expired or forged cookie is "not signed in" (401), and a
   `Remote-Email` header (or any identity header) sent by a client is ignored, so nothing else on the private network can pose as an admin. The answer is cached for a
-  few seconds per cookie. The email Tinyauth returns is looked up in LDAP (a read-only bind account): members of **`papergrader_admins`** are admins,
+  few seconds per cookie. Who the person is depends on how they signed in: an **LDAP login** is the person with the LDAP **uid** they signed in as (their login name, which cannot
+  be changed), never their `mail`, so editing a mail attribute cannot make someone become another person; a **Google** (or other provider) login is the email Tinyauth reports, which the
+  provider vouches for. That person is looked up in LDAP (a read-only bind account): members of **`papergrader_admins`** are admins,
   members of **`papergrader_tas`** are TAs, anyone in neither gets "not enrolled" (403). Manage people in LLDAP
   (`https://lldap.<DOMAIN>:5904`, user `admin`, password `LLDAP_ADMIN_PASSWORD` in `.env`). Group names are `LDAP_ADMIN_GROUP` / `LDAP_TA_GROUP`.
 - **The `users` table is only a cache** that papers, grades and assignments point at. Rows follow LDAP (name, role, enrolled or not)
-  and are matched by LDAP uid, else by case-insensitive email. There are no passwords, no Google sign-in and no login page in the
-  app; the Admin page's Users section is a read-only directory list with a link to LLDAP. TAs who never signed in can still be assigned
+  and are matched by LDAP uid. A person with no row yet takes over the row of their email only if that row is unlinked (a user migrated from before LDAP, who keeps their papers) or its uid has left the
+  directory; another row with the same email is merged in only when its uid has left the directory, and never when it belongs to someone who still exists (the sign-in is refused with **409**
+  for a new person, and an existing person simply keeps their old cached email). There is no login page in the
+  app (Tinyauth shows it); the Admin page's Users section is a read-only directory list with a link to LLDAP. TAs who never signed in can still be assigned
   (listing users and importing sync the directory into the cache first). Renames, email and role changes made in LLDAP reach the cache by themselves: any authenticated request triggers a full directory sync at most once a minute per API process, so names shown in the app lag LLDAP by about a minute.
 - **Two checks, one login.** The gateway's `forward_auth` keeps signed-out people from reaching the app at all; the API's own check (above) is the
   one that decides identity. `web` and `api` publish no port.
@@ -199,6 +203,7 @@ Rows marked *not wired* have a default in `api/app/config.py` but are not passed
 | `ACME_EMAIL` | `admin@example.com` | caddy | Only for public domains (Let's Encrypt); unused with the self-signed certificate |
 | `LDAP_BASE_DN` | `dc=example,dc=com` | lldap, tinyauth, api | The directory's base DN |
 | `LDAP_ADMIN_GROUP`, `LDAP_TA_GROUP` | `papergrader_admins`, `papergrader_tas` | api, lldap-bootstrap | Members are admins / TAs; anyone in neither is "not enrolled" |
+| `PASSWORD_CHANGE_ENABLED` | `true` | api | Whether people may change their own password on the Account page (needs their current password). `false` hides the form and makes the endpoint answer 403, so only an administrator changes passwords, in LLDAP. Run `./run.sh up` after changing it |
 | `LDAP_OBSERVER_USER`, `LDAP_OBSERVER_PASSWORD` | `tinyauth_observer`, generated | api, tinyauth, lldap-bootstrap | The read-only account the app and Tinyauth bind with (created by `lldap-bootstrap`) |
 | `LLDAP_ADMIN_PASSWORD` | generated | lldap | Password of LLDAP's built-in `admin`, the first app admin. Its email is `BOOTSTRAP_ADMIN_EMAIL` |
 | `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED`, `LLDAP_DB_PASSWORD` | generated | lldap | LLDAP's session secret, key seed and its Postgres role password. Changing the first logs everyone out of LLDAP; **don't change the seed** |
@@ -314,23 +319,30 @@ Admin page only lists who is enrolled and links there.
 | Add a person | Users → *Create a user* (user id, email, name, password), then open them → *Group memberships* → add `papergrader_tas` or `papergrader_admins` |
 | Change their role | Move them between the two groups |
 | Remove access | Remove them from both groups (or delete the user). They see "not enrolled"; their papers, grades and review history stay |
-| Change name, email, password | Edit the user. The user id (the login name) can't change; an email change keeps the same app account (matched by LDAP uid) |
+| Change name, email | Edit the user. The user id (the login name) can't change; an email change keeps the same app account (matched by LDAP uid) |
+| Reset a forgotten password | Edit the user and set a new one. People who still know theirs change it themselves on the app's **Account** page (see below) |
 | Let someone sign in with Google | Put their email (or `@domain`) in `OAUTH_WHITELIST` and set the Google keys in `.env`, then `./run.sh up` |
 
 **Only administrators can open LLDAP.** The app treats the email as the person's identity, and LLDAP lets every user edit their own profile (email and
 display name included), so ordinary users get no access to it: the gateway lets `lldap.<DOMAIN>` through only for the user ids in `LLDAP_ADMIN_USERS`
 (default `admin`; a regex such as `admin|alice`, which must name every account in LLDAP's `lldap_admin` group), and shows everyone else
 "User management is for administrators only." (403). The check uses the user signed in at the *gateway* (Tinyauth's `Remote-User`), after the WAF
-and before LLDAP's own login. Consequence: ordinary users can't change their own password in LLDAP either, so an administrator sets it for them. An
+and before LLDAP's own login. Consequence: ordinary users can't use LLDAP to change their own password, so the app does it instead (next paragraph). An
 app admin (member of `papergrader_admins`) who is not in `LLDAP_ADMIN_USERS` sees the Admin page's "Manage in LLDAP" link but gets the 403.
 
 Changes show up in the app within about 30 seconds (the directory answers are cached). A newly added person appears on the Admin page and in the TA
 pickers before they ever sign in, so you can assign papers first. LLDAP's UI sits behind the WAF; if an action returns an empty 403, see
 [Troubleshooting](#troubleshooting).
 
+**Changing your own password.** The **Account** page has a *Change password* form (current password, new password twice). The API binds to LLDAP **as that person** with the
+current password, which proves it, and sends the standard LDAP password-modify request on that connection (`POST /auth/password`); the read-only account is not involved and the password is
+neither stored nor logged. LLDAP's own rules apply (it refuses short passwords) and its message is shown. Five wrong current passwords within 15 minutes lock that person's attempts for the rest of the
+window (counted in memory, per API process). To turn the form off, so passwords are only changed by an administrator in LLDAP, set `PASSWORD_CHANGE_ENABLED=false` in `.env` and run `./run.sh up`;
+the Account page then says so. The default is on. The password travels from the API to LLDAP over the private compose network (plain LDAP, like Tinyauth's own login), and from the browser over HTTPS. A
+person who only signs in with Google has no password to change unless an administrator gave them one in LLDAP.
+
 Deactivating isn't a thing in the app any more: removing someone from both groups is the offboarding step. Their assignments, grades and review history stay
-(papers keep pointing at their cached row), and they see "not enrolled". There are no passwords, "forgot password" flow or Account-page password form in the app: a person's password
-is set by an admin in LLDAP.
+(papers keep pointing at their cached row), and they see "not enrolled". There is no "forgot password" flow in the app: someone who has forgotten their password asks an administrator to set a new one in LLDAP.
 
 ### Exams, rubrics, grading and exports
 

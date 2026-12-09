@@ -43,6 +43,17 @@ def test_cookie_is_forwarded_and_identity_returned(monkeypatch):
     assert calls == [("http://tinyauth:3000/api/context/user", "tinyauth-session-1=good")]
 
 
+def test_username_and_provider_come_from_tinyauth(monkeypatch):
+    body = {"auth": {"authenticated": True, "email": "ann@x.io", "name": "Ann", "username": " ann ", "providerId": "LDAP"}}
+    fake_tinyauth(monkeypatch, lambda u, c: (200, body))
+    who = identity.get_identity(req({"cookie": "c=1"}))
+    assert (who.username, who.provider) == ("ann", "ldap")
+    fake_tinyauth(monkeypatch, lambda u, c: (200, OK))  # an answer without them (older Tinyauth): both empty
+    identity._cache.clear()
+    who = identity.get_identity(req({"cookie": "c=2"}))
+    assert (who.username, who.provider) == ("", "")
+
+
 def test_forged_cookie_and_no_cookie_are_401_and_headers_are_ignored(monkeypatch):
     fake_tinyauth(monkeypatch, lambda u, c: (200, NO))
     with pytest.raises(HTTPException) as e:

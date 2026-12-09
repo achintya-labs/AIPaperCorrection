@@ -68,7 +68,8 @@ User management, `GET /grader/status` and `POST /grader/usage` stay admin-only w
 
 Sign-in is **Tinyauth** (the gateway's login portal) plus **LDAP** (LLDAP) for who is allowed in. The API has no login endpoint and no passwords.
 On every request it forwards the browser's `Cookie` header to Tinyauth (`GET /api/context/user`) and believes only the answer; identity headers
-sent by a client are ignored. The email Tinyauth returns is then looked up in LDAP: members of the admin / TA group are admins / TAs, anyone else
+sent by a client are ignored. An **LDAP login** is then looked up in LDAP by the **uid** it signed in as (never by its `mail`, which could be edited);
+any other provider (Google, ...) by the email Tinyauth returns. Members of the admin / TA group are admins / TAs, anyone else
 gets **403** "Your account is not enrolled in Paper Grader". No cookie, or one Tinyauth rejects, is **401**; an unreachable Tinyauth or directory is
 **503**. The answer is cached for a few seconds per cookie. The `users` table is only a cache kept in step with LDAP, so people are added, renamed,
 promoted and removed in LLDAP (not through this API).
@@ -78,11 +79,20 @@ Public (needs only the Tinyauth cookie, so it also works for someone who is sign
 Tinyauth's `Set-Cookie`, which clears the cookie in the browser. **204**, also without a cookie (nothing to end). **503** if Tinyauth can't be reached.
 
 ### `GET /auth/me`
-Any. **200** → `UserOut`. **401** if not signed in, **403** if signed in but not enrolled.
+Any. **200** → `UserOut`. **401** if not signed in, **403** if signed in but not enrolled, **409** if the person's email is already held by another account that still exists in the directory.
 
 ```json
-{"id": 1, "email": "admin@example.com", "name": "Admin", "role": "admin", "permissions": ["exams.create", "…"]}
+{"id": 1, "email": "admin@example.com", "name": "Admin", "role": "admin", "permissions": ["exams.create", "…"], "password_change": true}
 ```
+`password_change` says whether this server lets people change their own password (`PASSWORD_CHANGE_ENABLED`, default on); the Account page shows its form only then.
+
+### `POST /auth/password`
+Any signed-in, enrolled person, for **their own** LDAP password. Body `{"current_password": str, "new_password": str}` (the new one at least 8 characters, at most 1024). The API binds to the
+directory **as that person** with `current_password`, which proves it, and sends the standard password-modify request (RFC 3062) on that connection; the read-only account is never used and the
+password is not stored or logged. **204** on success.
+**400** the current password is wrong. **403** password changes are turned off (`PASSWORD_CHANGE_ENABLED=false`), or not enrolled. **409** the account has no directory login. **422** the new password equals the
+current one, is shorter than 8 characters, or was refused by the directory (its own words are in `detail`). **429** after 5 wrong current passwords within 15 minutes for that person (with `Retry-After`; counted per API
+process, in memory, and cleared by a successful change). **503** the directory can't be reached. A person who only signs in with Google can use this too if they also have an LDAP password.
 
 ### `GET /auth/people`
 Needs `tab.papers` (admin and TA). **200** → `UserOut[]` of the **active** people (id, email, name, role, permissions; nothing about
@@ -539,18 +549,19 @@ Idempotent. **200** → `SubmissionOut`. **404**. **409** if the submission is n
 A paper's status also follows its grades without this call: saving or approving the last pending grade makes it `reviewed`, and
 un-approving any grade makes it `ready_for_review` again.
 
-### `GET /exams/{exam_id}/export.csv`
-Needs `papers.manage` (admin). `text/csv` download (`Content-Disposition: attachment; filename="exam-{id}-grades.csv"`).
-Columns, in order: `student_id, name`, one `Q<number>` score column per question (latest rubric), `total, status,
-graders`, then one `Q<number> feedback` column per question. Scores and totals come first so their positions are
-stable for spreadsheet formulas. A question's score and its feedback each use the TA's `final_*` value when set,
-otherwise Claude's `ai_*` value; the paper's `status` tells you whether it was reviewed. Feedback is free text, so it
-can contain commas, quotes and line breaks (the file is properly quoted). Text cells (names, ids, feedback) that start
-with `=`, `+`, `-` or `@` are prefixed with `'` to prevent spreadsheet formula injection.
-**404** exam.
+### `GET /exams/{exam_id}/export.tsv`
+Needs `papers.manage` (admin). A **tab-separated** download (`text/tab-separated-values; charset=utf-8`,
+`Content-Disposition: attachment; filename="exam-{id}-grades.tsv"`), one line per paper. Columns, in order: `student_id, name`, one
+`Q<number>` score column per question (latest rubric), `total, status, graders`, then one `Q<number> feedback` column per question.
+Scores and totals come first so their positions are stable for spreadsheet formulas. A question's score and its feedback each use the
+TA's `final_*` value when set, otherwise Claude's `ai_*` value; the paper's `status` tells you whether it was reviewed.
+Free text (names, ids, feedback) is made safe for reading by anything: a tab becomes a space and every line break becomes ` | `, so a plain
+split on tabs and newlines always gives the right cells (commas are ordinary text; a cell containing a double quote is quoted the usual way).
+Text cells that start with `=`, `+`, `-` or `@` are prefixed with `'` to prevent spreadsheet formula injection. **404** exam.
+This replaced `export.csv`, which no longer exists.
 
 ```sh
-curl -s -b jar -o grades.csv $API/exams/1/export.csv
+curl -s -b jar -o grades.tsv $API/exams/1/export.tsv
 ```
 
 ### `GET /submissions/{submission_id}/raw.pdf`

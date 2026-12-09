@@ -1,16 +1,22 @@
-from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, computed_field
+import logging
+import threading
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field, computed_field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.auth import identity
 from app.auth import current_user, require_admin, require_permission, sso
-from app.auth.directory import Directory, get_directory
+from app.auth.directory import Directory, DirectoryError, PasswordRejected, WrongPassword, get_directory
+from app.config import get_settings
 from app.db import get_db
 from app.models import Grade, Role, User, submission_tas
 from app.permissions import Permission, permissions_for
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+log = logging.getLogger(__name__)
 
 
 class UserOut(BaseModel):
@@ -73,9 +79,73 @@ def logout(request: Request):
     return response
 
 
-@router.get("/me", response_model=UserOut)
+class MeOut(UserOut):
+    password_change: bool = False  # the Account page offers a password form only when this server allows it (PASSWORD_CHANGE_ENABLED)
+
+
+@router.get("/me", response_model=MeOut)
 def me(user: User = Depends(current_user)):
-    return user
+    out = MeOut.model_validate(user)
+    out.password_change = get_settings().password_change_enabled
+    return out
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=8, max_length=1024)
+
+
+# Wrong current passwords per person: this endpoint checks a password, so guessing at it is slowed down. In memory, per API process.
+_MAX_FAILURES = 5
+_WINDOW_SECONDS = 15 * 60
+_failures: dict[int, list[float]] = {}
+_failures_lock = threading.Lock()
+
+
+def _recent_failures(user_id: int, now: float) -> list[float]:
+    kept = [t for t in _failures.get(user_id, []) if now - t < _WINDOW_SECONDS]
+    if kept:
+        _failures[user_id] = kept
+    else:
+        _failures.pop(user_id, None)
+    return kept
+
+
+@router.post("/password", status_code=204)
+def change_password(
+    body: PasswordChange,
+    user: User = Depends(current_user),
+    directory: Directory = Depends(get_directory),
+):
+    """Change your own LDAP password. The API binds to the directory as you with `current_password` and sends the password-modify request on
+    that connection, so nobody can change a password without knowing the current one. Only when PASSWORD_CHANGE_ENABLED is on."""
+    if not get_settings().password_change_enabled:
+        raise HTTPException(403, "Password changes are turned off on this server. Ask an administrator.")
+    if body.new_password == body.current_password:
+        raise HTTPException(422, "The new password must differ from the current one")
+    if not user.ldap_uid:
+        raise HTTPException(409, "Your account has no directory login, so it has no password to change here")
+    now = time.monotonic()
+    with _failures_lock:
+        failed = _recent_failures(user.id, now)
+        if len(failed) >= _MAX_FAILURES:
+            wait = int(_WINDOW_SECONDS - (now - failed[0])) + 1
+            raise HTTPException(429, "Too many wrong passwords. Try again later.", headers={"Retry-After": str(wait)})
+    try:
+        directory.change_password(user.ldap_uid, body.current_password, body.new_password)
+    except WrongPassword:
+        with _failures_lock:
+            _failures.setdefault(user.id, []).append(now)
+        log.warning("password change refused for uid %s: wrong current password", user.ldap_uid)
+        raise HTTPException(400, "Your current password is not correct")
+    except PasswordRejected as e:
+        raise HTTPException(422, str(e))
+    except DirectoryError:
+        raise HTTPException(503, "The user directory is unavailable")
+    with _failures_lock:
+        _failures.pop(user.id, None)
+    log.info("password changed for uid %s", user.ldap_uid)
+    return Response(status_code=204)
 
 
 @router.get("/users", response_model=list[UserAdminOut], dependencies=[Depends(require_admin)])

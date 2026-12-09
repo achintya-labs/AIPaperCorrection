@@ -21,6 +21,10 @@ from app.config import get_settings
 class Identity:
     email: str
     name: str
+    # How they signed in at Tinyauth: `provider` is "ldap", "google", "local", ...; `username` is, for "ldap", the LDAP uid they typed. An LDAP
+    # person is recognised by that uid, never by their mail (which an LDAP user may be able to edit); everyone else by Tinyauth's email.
+    username: str = ""
+    provider: str = ""
 
 
 _cache: dict[str, tuple[float, Identity | None]] = {}
@@ -47,7 +51,12 @@ def _ask_tinyauth(base: str, cookie: str) -> Identity | None:
     email = str(auth.get("email") or "").strip()
     if not auth.get("authenticated") or not email:
         return None
-    return Identity(email=email, name=str(auth.get("name") or "").strip())
+    return Identity(
+        email=email,
+        name=str(auth.get("name") or "").strip(),
+        username=str(auth.get("username") or "").strip(),
+        provider=str(auth.get("providerId") or "").strip().lower(),
+    )
 
 
 def _host_of(request: Request) -> str:

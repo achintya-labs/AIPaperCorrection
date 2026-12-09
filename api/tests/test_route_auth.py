@@ -54,7 +54,7 @@ def test_every_route_has_expected_auth_dependency(client):
         ("PUT", "/submissions/bulk/assignment"),
         ("POST", "/submissions/bulk/delete"),
         ("PATCH", "/students/{student_id}"),
-        ("GET", "/exams/{exam_id}/export.csv"),
+        ("GET", "/exams/{exam_id}/export.tsv"),
         ("GET", "/exams/{exam_id}/export.zip"),
         ("GET", "/exams/{exam_id}/overview"),
         ("GET", "/exams/{exam_id}/overview.csv"),

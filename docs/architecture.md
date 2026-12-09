@@ -260,7 +260,7 @@ flowchart TB
 - **People can't edit their own identity.** LLDAP lets every user change their own email and display name, but the app keys on the email, so
   `lldap.<DOMAIN>` is closed to everyone except the user ids in `LLDAP_ADMIN_USERS` (checked by the gateway against Tinyauth's `Remote-User` after `forward_auth`; this is the one place the gateway still passes an identity header, to LLDAP's own UI).
   LDAP itself is not published, so the UI is the only write path.
-- **Authorisation is LDAP groups**, re-read every request (cached ~30 s): admins, TAs, or "not enrolled". The app stores no password and has no password login.
+- **Authorisation is LDAP groups**, re-read every request (cached ~30 s): admins, TAs, or "not enrolled". The app stores no password and has no password login; it only relays a person's own password change to LLDAP (`POST /auth/password`: it binds as that person with the current password, then sends the LDAP password-modify request), unless `PASSWORD_CHANGE_ENABLED=false`.
 - **WAF:** the OWASP Core Rule Set runs before authentication. Exclusions live in `gateway/Caddyfile` and are narrow: the allowed HTTP methods now include PUT, PATCH and DELETE (the app needs them), the two
   upload routes skip body buffering, and only the free-text JSON fields (rubric text, grade feedback) skip the injection rules; everything else, including
   URLs, headers, cookies and names, is inspected in full (`scripts/waf-probe.py` checks both directions).

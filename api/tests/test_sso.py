@@ -236,6 +236,84 @@ def test_a_directory_email_that_equals_another_cache_row_merges_instead_of_faili
     assert client.get("/auth/users", headers=as_(client, "boss@localhost")).status_code == 200
 
 
+def ldap_login(client, uid, email, **kw):
+    """Tinyauth says: signed in with LDAP as `uid`, and LDAP's mail is currently `email`."""
+    return {"X-Test-Email": email, "X-Test-Username": uid, "X-Test-Provider": "ldap", **kw}
+
+
+def test_ldap_login_is_the_uid_so_editing_mail_cannot_become_someone_else(sso):
+    client, d = sso
+    d.add("mal@x.io", Role.ta, "Mal", uid="mal")  # an ordinary TA...
+    assert client.get("/auth/me", headers=ldap_login(client, "mal", "mal@x.io")).json()["role"] == "ta"
+    # ...edits their LDAP mail to the admin's address, then signs in with their LDAP password: Tinyauth now reports the admin's email.
+    d.users["mal@x.io"] = DirUser("mal", "admin@x.io", "Mal", Role.ta)
+    r = client.get("/auth/me", headers=ldap_login(client, "mal", "admin@x.io"))
+    assert r.status_code == 200 and r.json()["role"] == "ta" and r.json()["name"] == "Mal"  # still Mal, with Mal's own role
+    with TestSession() as s:
+        admin = s.query(User).filter(User.email == "admin@x.io").one()
+        assert admin.active and admin.role == Role.admin and admin.ldap_uid is None  # the admin's row is untouched (not absorbed, not linked)
+        assert s.query(User).filter(User.ldap_uid == "mal").one().email != "admin@x.io"  # Mal keeps the cached email
+
+
+def test_a_google_login_is_still_matched_by_its_email(sso):
+    client, d = sso
+    r = client.get("/auth/me", headers={"X-Test-Email": "ta@x.io", "X-Test-Provider": "google", "X-Test-Username": "whatever"})
+    assert r.status_code == 200 and r.json()["email"] == "ta@x.io"
+
+
+def test_an_ldap_login_without_a_uid_is_refused_not_matched_by_email(sso):
+    client, _ = sso
+    r = client.get("/auth/me", headers={"X-Test-Email": "admin@x.io", "X-Test-Provider": "ldap"})
+    assert r.status_code == 403
+
+
+def test_not_enrolled_ldap_login_deactivates_its_own_row_not_the_row_of_the_email_it_claims(sso):
+    client, d = sso
+    d.add("nogroup@x.io", None, "No Group", uid="nogroup")
+    with TestSession() as s:
+        s.add(User(email="nogroup@x.io", role=Role.ta, ldap_uid="nogroup"))
+        s.commit()
+    r = client.get("/auth/me", headers=ldap_login(client, "nogroup", "ta@x.io"))  # claims the TA's email, but is not enrolled themself
+    assert r.status_code == 403
+    with TestSession() as s:
+        assert s.query(User).filter(User.email == "ta@x.io").one().active  # the TA is not locked out by someone else's claim
+        assert not s.query(User).filter(User.ldap_uid == "nogroup").one().active
+
+
+def test_a_new_person_whose_email_belongs_to_a_living_account_is_refused_not_merged(sso):
+    client, d = sso
+    with TestSession() as s:
+        s.add(User(email="victim@x.io", name="Victim", role=Role.ta, ldap_uid="victim"))
+        s.commit()
+    d.add("victim@x.io", Role.ta, "Victim", uid="victim")
+    d.add("new@x.io", Role.ta, "New", uid="newcomer")
+    d.users["new@x.io"] = DirUser("newcomer", "victim@x.io", "New", Role.ta)  # a different uid now carries the victim's email
+    r = client.get("/auth/me", headers=ldap_login(client, "newcomer", "victim@x.io"))
+    assert r.status_code == 409
+    with TestSession() as s:
+        v = s.query(User).filter(User.ldap_uid == "victim").one()
+        assert v.email == "victim@x.io" and v.active
+
+
+def test_a_row_without_an_ldap_link_is_still_adopted_by_email(sso):
+    client, d = sso
+    with TestSession() as s:
+        s.add(User(email="legacy@x.io", name="Old", role=Role.ta))  # migrated before LDAP: no uid yet
+        s.commit()
+    d.add("legacy@x.io", Role.ta, "Legacy", uid="legacy")
+    r = client.get("/auth/me", headers=ldap_login(client, "legacy", "legacy@x.io"))
+    assert r.status_code == 200
+    with TestSession() as s:
+        assert s.query(User).filter(User.email == "legacy@x.io").one().ldap_uid == "legacy"
+
+
+def test_ldap_find_uid_matches_the_uid_and_escapes_the_filter(ldap_dir):
+    assert ldap_dir.find_uid("ann").email == "ann@x.io" and ldap_dir.find_uid("ANN").role == Role.admin
+    assert ldap_dir.find_uid("nobody").role is None
+    for bad in ("ghost", "", "  ", "*", "*)(uid=*", "a*"):
+        assert ldap_dir.find_uid(bad) is None
+
+
 def test_directory_does_not_list_two_people_with_one_email(ldap_dir):
     import ldap3
     base = ldap_dir._connect

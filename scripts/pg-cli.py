@@ -249,8 +249,8 @@ def _download(client: ApiClient, path: str, output: Path) -> None:
     print(f"Saved {output} ({len(body)} bytes)")
 
 
-def cmd_grades_export_csv(client: ApiClient, args: argparse.Namespace) -> None:
-    _download(client, f"/exams/{args.exam_id}/export.csv", Path(args.output))
+def cmd_grades_export_tsv(client: ApiClient, args: argparse.Namespace) -> None:
+    _download(client, f"/exams/{args.exam_id}/export.tsv", Path(args.output))
 
 
 def cmd_grades_export_pdf(client: ApiClient, args: argparse.Namespace) -> None:
@@ -370,10 +370,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = gr.add_parser("show", help="Show grade results for a submission")
     s.add_argument("submission_id", type=int)
     s.set_defaults(func=cmd_grades_show)
-    s = gr.add_parser("export-csv", help="Download exam grades CSV")
+    s = gr.add_parser("export-tsv", aliases=["export-csv"], help="Download exam grades (tab-separated)")
     s.add_argument("exam_id", type=int)
     s.add_argument("-o", "--output", required=True)
-    s.set_defaults(func=cmd_grades_export_csv)
+    s.set_defaults(func=cmd_grades_export_tsv)
     s = gr.add_parser("export-pdf", help="Download annotated PDF for one submission")
     s.add_argument("submission_id", type=int)
     s.add_argument("-o", "--output", required=True)

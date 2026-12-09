@@ -16,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import db as app_db
-from app.auth.directory import DirectoryError, DirUser, get_directory
+from app.auth.directory import DirectoryError, DirUser, PasswordRejected, WrongPassword, get_directory
 from app.auth.identity import Identity, get_identity
 from app.main import app
 from app.models import Role, User
@@ -34,6 +34,8 @@ class FakeDirectory:
     def __init__(self):
         self.users: dict[str, DirUser] = {}
         self.down = False
+        self.passwords: dict[str, str] = {}  # uid -> password, for the people tests give one
+        self.min_length = 8
 
     def add(self, email, role, name="", uid=None):
         self.users[email.lower()] = DirUser(uid or email.split("@")[0], email.lower(), name, role)
@@ -49,6 +51,23 @@ class FakeDirectory:
             u = s.query(User).filter(User.email == email, User.active).first()
         return DirUser(email.split("@")[0], u.email.lower(), u.name, u.role) if u else None
 
+    def find_uid(self, uid):
+        if self.down:
+            raise DirectoryError("down")
+        for u in self.users.values():
+            if u.uid.lower() == uid.strip().lower():
+                return u
+        return None
+
+    def change_password(self, uid, current, new):
+        if self.down:
+            raise DirectoryError("down")
+        if not current or self.passwords.get(uid) != current:
+            raise WrongPassword()
+        if len(new) < self.min_length:
+            raise PasswordRejected(f"Password must be at least {self.min_length} characters")
+        self.passwords[uid] = new
+
     def members(self):
         if self.down:
             raise DirectoryError("down")
@@ -63,7 +82,12 @@ def fake_identity(request: Request) -> Identity:
     email = (request.headers.get("x-test-email") or "").strip()
     if not email:
         raise HTTPException(401, "Not authenticated")
-    return Identity(email=email, name=request.headers.get("x-test-name", ""))
+    return Identity(
+        email=email,
+        name=request.headers.get("x-test-name", ""),
+        username=request.headers.get("x-test-username", ""),
+        provider=request.headers.get("x-test-provider", ""),
+    )
 
 
 @pytest.fixture()

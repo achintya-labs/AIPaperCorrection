@@ -21,6 +21,8 @@ x-app-env: &app-env
   LDAP_BIND_PASSWORD: ${LDAP_OBSERVER_PASSWORD:-}
   LDAP_ADMIN_GROUP: ${LDAP_ADMIN_GROUP:-papergrader_admins}
   LDAP_TA_GROUP: ${LDAP_TA_GROUP:-papergrader_tas}
+  # People change their own LDAP password on the Account page (the API binds as them and sends the password-modify request). false turns it off.
+  PASSWORD_CHANGE_ENABLED: ${PASSWORD_CHANGE_ENABLED:-true}
   GRADER_PROVIDER: ${GRADER_PROVIDER:-claude_runner}
   CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5-5}
   CLAUDE_SPLIT_MODEL: ${CLAUDE_SPLIT_MODEL:-}

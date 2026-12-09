@@ -119,7 +119,7 @@ show_help() {
       down) _u="down"; _d="Stops and removes the containers. The database and uploads are volumes and stay." ;;
       restart) _u="restart"; _d="Down, then up. Needed after changing domains or the Caddyfile." ;;
       status) _u="status"; _d="Shows every container and whether it is healthy." ;;
-      logs) _u="logs [service]"; _d="Follows the last 200 lines of the logs. Services: api, worker, web, claude, gateway, sso, directory, database. With none, all of them."
+      logs) _u="logs [service]"; _d="Follows the last 200 lines of the logs. Services: api, worker, web, claude, gateway, sso (sso-<domain with dashes> for an extra domain), directory, database. With none, all of them."
             _x="logs worker" ;;
       update) _u="update [--check] [VERSION]"
               _d="Release bundles only. Downloads the newest release (or VERSION) with its run.sh and images, which always match, then restarts. --check only says whether a newer release exists."
@@ -894,8 +894,17 @@ case "$CMD" in
            compose "$@" >&3 ;;
   caddy) caddy_update "$@" ;;
   status) step "Containers"; show_containers; pending_notice ;;
-  logs) # shellcheck disable=SC2086
-        compose logs -f --tail 200 $REST >&3 ;;
+  logs) # The names in the help are the roles; the compose services are called tinyauth, lldap, db and caddy.
+        svcs=""
+        for w in $REST; do
+          case "$w" in
+            sso) w=tinyauth ;; directory) w=lldap ;; database) w=db ;; gateway) w=caddy ;;
+            sso-*) w=tinyauth-${w#sso-} ;;  # an extra domain's sign-in service: sso-lan-internal2
+          esac
+          svcs="$svcs $w"
+        done
+        # shellcheck disable=SC2086
+        compose logs -f --tail 200 $svcs >&3 ;;
   claude-*) do_claude "$CMD" ;;
   dev) # only rebuild is left here: the others ran above
        step "Rebuilding api, worker, web and claude"

@@ -272,7 +272,13 @@ def _safe_cell(value) -> str:
     return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
 
 
-@router.get("/exams/{exam_id}/export.csv", dependencies=[Depends(require_permission(Permission.papers_manage))])
+def _tsv_cell(value) -> str:
+    """One cell of the grades export: safe against formulas, and with no tab and no line break inside, so every row is exactly one line and
+    every tab is a column boundary even for a reader that just splits on tabs. Feedback is multi-line, so its line breaks become ' | '."""
+    return re.sub(r"\s*[\r\n]+\s*", " | ", _safe_cell(value).replace("\t", " ")).strip(" ")
+
+
+@router.get("/exams/{exam_id}/export.tsv", dependencies=[Depends(require_permission(Permission.papers_manage))])
 def export_grades(exam_id: int, db: Session = Depends(get_db)):
     exam = db.get(Exam, exam_id)
     if not exam:
@@ -296,7 +302,7 @@ def export_grades(exam_id: int, db: Session = Depends(get_db)):
         grades_by_sub.setdefault(g.submission_id, {})[g.question.number] = g
 
     out = io.StringIO()
-    w = csv.writer(out)
+    w = csv.writer(out, delimiter="\t", lineterminator="\n")
     # Scores and totals first (stable positions for spreadsheets), then one feedback column per question.
     w.writerow(
         ["student_id", "name", *[f"Q{n}" for n in numbers], "total", "status", "graders", *[f"Q{n} feedback" for n in numbers]]
@@ -312,19 +318,19 @@ def export_grades(exam_id: int, db: Session = Depends(get_db)):
         total = sum(x for x in scores if x is not None) if any(x is not None for x in scores) else None
         w.writerow(
             [
-                _safe_cell(s.student.external_id),
-                _safe_cell(s.student.name),
+                _tsv_cell(s.student.external_id),
+                _tsv_cell(s.student.name),
                 *["" if x is None else f"{x:g}" for x in scores],
                 "" if total is None else f"{total:g}",
                 s.status.value,
-                _safe_cell("; ".join(t.email for t in s.tas)),
-                *[_safe_cell(f) for f in feedback],  # free text: guard against formula injection like names
+                _tsv_cell("; ".join(t.email for t in s.tas)),
+                *[_tsv_cell(f) for f in feedback],  # free text: no tabs or line breaks, and guarded against formula injection like names
             ]
         )
     return Response(
         out.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="exam-{exam_id}-grades.csv"'},
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="exam-{exam_id}-grades.tsv"'},
     )
 
 

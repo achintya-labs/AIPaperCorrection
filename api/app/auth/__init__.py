@@ -16,14 +16,25 @@ def current_user(
 ) -> User:
     """The signed-in person: Tinyauth says who they are (auth/identity.py), LDAP says whether they are enrolled and as what
     (admin or TA group). The users table is only a cache that grades and assignments point at."""
+    # An LDAP login is the person with that uid, whatever their mail says now. Everyone else (Google, ...) is identified by the email the
+    # provider vouches for. An LDAP login with no uid is refused rather than falling back to the email.
+    by_uid = who.provider == "ldap"
     try:
-        entry = directory.find(who.email)
+        entry = directory.find_uid(who.username) if by_uid else directory.find(who.email)
     except DirectoryError:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The user directory is unavailable")
     if entry is None or entry.role is None:
-        sso.deactivate_cached(db, who.email)
+        if by_uid:
+            sso.deactivate_cached(db, uid=entry.uid if entry else who.username)
+        else:
+            sso.deactivate_cached(db, email=who.email)
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Your account is not enrolled in Paper Grader")
-    user = sso.sync_user(db, entry, who.name[:255])
+    try:
+        user = sso.sync_user(db, entry, who.name[:255], uid_exists=lambda u: directory.find_uid(u) is not None)
+    except DirectoryError:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The user directory is unavailable")
+    except sso.EmailConflict:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Your email address is already used by another account. Ask an administrator.")
     sso.sync_directory_if_due(db, directory)
     return user
 

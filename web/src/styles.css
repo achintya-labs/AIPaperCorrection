@@ -523,3 +523,16 @@ label.check.multiselect-option:hover, label.check.multiselect-option.selected { 
   .sheet.pdf-sheet { overflow: visible; }
   .sheet.pdf-sheet.zoomed { overflow: auto; max-height: 75vh; }
 }
+
+/* account & change password */
+.account-page { max-width: 480px; }
+.account-head h1 { margin: 0 0 .2rem; }
+.account-head p { margin: 0; }
+.account-form { display: grid; gap: 1rem; padding: 1.25rem; }
+.account-form-head { display: grid; gap: .15rem; }
+.account-form-head h2, .account-form-head p { margin: 0; }
+.account-fields { display: grid; gap: .9rem; }
+.account-fields .field { margin: 0; }
+.account-new-group { display: grid; gap: .85rem; padding-top: .9rem; border-top: 1px solid var(--border); }
+.account-form input[aria-invalid="true"] { border-color: var(--bad); }
+.field-error { margin: 0; font-size: .84rem; color: var(--bad); }

@@ -46,7 +46,7 @@ Container names are `papergrader-<role>` (`./run.sh status`); service names, use
 | Suite | Where | Runs on | Time |
 |---|---|---|---|
 | API (auth, import, grading, review, deletion, runner, docs drift) | `api/tests` | SQLite, a stand-in `claude` executable, a fake Tinyauth identity and a fake directory (`tests/support.py`: `login(client, email)` acts as that person) | ~8 s |
-| Sign-in (`tests/test_identity.py`: the visitor's cookie is checked with Tinyauth, forged cookies and identity headers are refused, the answer is cached, the instance is chosen by host; `tests/test_sso.py`: LDAP -> cache row, roles from groups, not enrolled, directory listing, import of never-signed-in TAs, the LDAP client against an in-memory server, the user export) | `api/tests` | a fake directory and ldap3's mock server | ~1 s |
+| Sign-in (`tests/test_identity.py`: the visitor's cookie is checked with Tinyauth, forged cookies and identity headers are refused, the answer is cached, the instance is chosen by host; `tests/test_password.py`: changing your own password, throttling and the LDAP password-modify call; `tests/test_sso.py`: LDAP -> cache row, roles from groups, not enrolled, directory listing, import of never-signed-in TAs, the LDAP client against an in-memory server, the user export) | `api/tests` | a fake directory and ldap3's mock server | ~1 s |
 | Web unit tests (table search, cross-site request check, import button state) | `web/src/lib/*.test.ts` | Node's built-in runner | <1 s |
 | Type check and build | `web/` | `astro sync` (generates the `astro:*` types), `tsc`, `astro build` | ~10 s |
 | SQLite engine used by the tests (`tests/test_sqlite_mode.py`: migrations on a file, pragmas, racing claims) | `api/tests` | a temporary SQLite file | ~2 s |

@@ -93,7 +93,7 @@ Commands from older versions (`pull`, `pullup`, `login`, `export-users`, `env`, 
    evaluated on. After the first full evaluation you can **re-evaluate a single question** from the review page (admins): pick a rubric version, and only the pages that
    question is on go to Claude; the question then needs review again and a paper can mix versions (shown as `rubric v1 + v2`). The Rubric tab keeps **every version**
    readable, old ones included. Check Claude's remaining plan quota with **Admin → Models → Check quota**.
-5. Export grades (CSV) and annotated PDFs (ZIP) from the Papers tab when the TAs are done.
+5. Export grades (TSV) and annotated PDFs (ZIP) from the Papers tab when the TAs are done.
 
 ### TA: review
 Sign in and open **My queue**: only papers assigned to you. Review each question (Claude's score, feedback, confidence and a private note for
@@ -110,7 +110,7 @@ enrolled and links there.
   and their papers, grades and review history stay.
 - **Change name, email or password:** edit the user in LLDAP as `admin`. The user id (what they type at login) can't change. Only administrators can
   open LLDAP at all: the gateway shows everyone else a 403 page (the email is people's identity in the app, so they must not edit it). The ids allowed
-  in are `LLDAP_ADMIN_USERS` in `.env` (default `admin`; list every LLDAP admin, e.g. `admin|alice`). People ask an admin to set or reset their password.
+  in are `LLDAP_ADMIN_USERS` in `.env` (default `admin`; list every LLDAP admin, e.g. `admin|alice`). People change their own password on the app's Account page (turn that off with `PASSWORD_CHANGE_ENABLED=false`); an admin resets a forgotten one.
 - Anyone in LDAP who is in neither group can sign in at the gateway but sees *"Your account is not enrolled in Paper Grader"*.
 
 ### Updating

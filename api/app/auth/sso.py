@@ -5,6 +5,8 @@ assignments reference it by id: rows are matched by LDAP uid, else by case-insen
 their id and their work), and created, renamed, re-roled or deactivated to follow the directory.
 """
 
+from collections.abc import Callable
+
 from fastapi import HTTPException, status
 import logging
 import threading
@@ -20,11 +22,34 @@ from app.models import Grade, User, submission_tas
 log = logging.getLogger(__name__)
 
 
-def _find_cached(db: Session, entry: DirUser) -> User | None:
+class EmailConflict(Exception):
+    """The directory's email for this person is held by the cache row of a different person who still exists in the directory."""
+
+
+UidExists = Callable[[str], bool]
+
+
+def _gone(other: User, uid_exists: UidExists | None) -> bool:
+    """True when `other` was linked to an LDAP person who has since left the directory: a stale row. Unknown (no `uid_exists`) counts as not gone."""
+    return bool(other.ldap_uid) and uid_exists is not None and not uid_exists(other.ldap_uid)
+
+
+def _adoptable(other: User, uid_exists: UidExists | None) -> bool:
+    """A person's first sign-in may take over a row that nobody has linked yet (a user migrated from before LDAP: how they keep their papers) or
+    one whose person has left the directory. Never a row linked to somebody who still exists."""
+    return not other.ldap_uid or _gone(other, uid_exists)
+
+
+def _find_cached(db: Session, entry: DirUser, uid_exists: UidExists | None = None) -> User | None:
+    """The cache row for this directory person: their uid first. Only a row that is not linked to somebody else (no uid, or a uid that has left the
+    directory) is adopted by email, so editing mail can never make one person take over another's row."""
     user = db.scalar(select(User).where(User.ldap_uid == entry.uid))
     if user is None:
         matches = db.scalars(select(User).where(func.lower(User.email) == entry.email.lower())).all()
-        user = matches[0] if len(matches) == 1 else None  # case-variant duplicates: refuse to guess
+        if len(matches) == 1:  # case-variant duplicates: refuse to guess
+            if not _adoptable(matches[0], uid_exists):
+                raise EmailConflict(entry.email)
+            user = matches[0]
     return user
 
 
@@ -46,8 +71,8 @@ def _merge(db: Session, keep: User, drop: User) -> None:
     db.flush()
 
 
-def _apply(user: User, entry: DirUser, name_hint: str = "") -> bool:
-    """Copy the directory's view onto the cache row. True if anything changed."""
+def _apply(user: User, entry: DirUser, name_hint: str = "", keep_email: bool = False) -> bool:
+    """Copy the directory's view onto the cache row. True if anything changed. `keep_email`: leave the cached email alone."""
     want = {
         "ldap_uid": entry.uid,
         "email": entry.email,
@@ -55,6 +80,8 @@ def _apply(user: User, entry: DirUser, name_hint: str = "") -> bool:
         "role": entry.role,
         "active": True,
     }
+    if keep_email:
+        del want["email"]
     changed = False
     for k, v in want.items():
         if getattr(user, k) != v:
@@ -63,10 +90,14 @@ def _apply(user: User, entry: DirUser, name_hint: str = "") -> bool:
     return changed
 
 
-def sync_user(db: Session, entry: DirUser, name_hint: str = "") -> User:
-    """Create or update the cache row for an ENROLLED directory user and return it."""
+def sync_user(db: Session, entry: DirUser, name_hint: str = "", uid_exists: UidExists | None = None) -> User:
+    """Create or update the cache row for an ENROLLED directory user and return it.
+
+    The row is the person's uid. A person with no row yet adopts the row of their email only if it is unlinked or its uid has left the directory
+    (`uid_exists`). Another row with the same email is merged into an existing person only when its uid has left the directory; otherwise they
+    keep their old cached email and nobody is merged. Raises EmailConflict when a new person's email is held by a living account."""
     for attempt in (1, 2):
-        user = _find_cached(db, entry)
+        user = _find_cached(db, entry, uid_exists)
         if user is None:
             user = User(email=entry.email, name=entry.name or name_hint, role=entry.role)
             user.ldap_uid = entry.uid
@@ -80,9 +111,14 @@ def sync_user(db: Session, entry: DirUser, name_hint: str = "") -> User:
                 continue
         else:
             clashes = db.scalars(select(User).where(func.lower(User.email) == entry.email.lower(), User.id != user.id)).all()
-            for other in clashes:
+            stale = [o for o in clashes if _gone(o, uid_exists)]  # an unlinked row may be a real person who has not signed in yet: never absorbed
+            for other in stale:
                 _merge(db, keep=user, drop=other)
-            if _apply(user, entry, name_hint) or clashes:
+            held = len(stale) != len(clashes)
+            if held:
+                log.warning("directory email %s of uid %s is held by another living account; keeping the cached email %s",
+                            entry.email, entry.uid, user.email)
+            if _apply(user, entry, name_hint, keep_email=held) or stale:
                 db.commit()
         return user
     raise RuntimeError("unreachable")
@@ -96,8 +132,12 @@ def sync_directory(db: Session, directory: Directory) -> None:
     except DirectoryError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The user directory is unavailable") from e
     seen: set[int] = set()
+    uids = {e.uid for e in members}
     for entry in members:
-        seen.add(sync_user(db, entry).id)
+        try:
+            seen.add(sync_user(db, entry, uid_exists=lambda u: u in uids).id)
+        except EmailConflict:
+            log.warning("directory user %s (%s) not cached: the email belongs to another account", entry.uid, entry.email)
     stale = db.scalars(select(User).where(User.active, User.id.not_in(seen) if seen else User.active)).all()
     for u in stale:
         u.active = False
@@ -105,9 +145,18 @@ def sync_directory(db: Session, directory: Directory) -> None:
         db.commit()
 
 
-def deactivate_cached(db: Session, email: str) -> None:
-    """A person the gateway let in is no longer enrolled: make sure their cache row stops counting (TA pools, imports)."""
-    for u in db.scalars(select(User).where(func.lower(User.email) == email.lower(), User.active)):
+def deactivate_cached(db: Session, email: str | None = None, uid: str | None = None) -> None:
+    """A person the gateway let in is no longer enrolled: make sure their cache row stops counting (TA pools, imports). An LDAP login is
+    found by its uid, never by the email (which could be somebody else's); anyone else by the email their sign-in provider vouched for."""
+    if uid is not None:
+        cond = func.lower(User.ldap_uid) == uid.strip().lower() if uid.strip() else None
+    elif email is not None:
+        cond = func.lower(User.email) == email.lower()
+    else:
+        cond = None
+    if cond is None:
+        return
+    for u in db.scalars(select(User).where(cond, User.active)):
         u.active = False
     db.commit()
 
