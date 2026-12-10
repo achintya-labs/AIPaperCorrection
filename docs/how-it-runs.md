@@ -29,6 +29,7 @@ ranges (it prints the one-line fix if not), uses `podman-compose` if you already
 | `./run.sh restart` | `down`, then `up` |
 | `./run.sh status`, `logs [service]` | the containers; follow logs (`gateway`, `sso`, `directory`, `database`, `api`, `worker`, `web`, `claude`) |
 | `./run.sh update [--check] [VERSION]` | release bundles: download the newest (or the given) release's `run.sh` and compose file, install them, restart. See [Updates](#upgrades) |
+| `./run.sh self-destruct` | **permanently** remove the grader from the machine, after you type a confirmation sentence. See [Self-destruct](#self-destruct) |
 | `./run.sh claude-login`, `claude-status`, `claude-logout`, `claude-token` | the [Claude login](#claude-login) |
 | `./run.sh domains [list\|add D\|remove D\|set A,B]` | [more domains](#single-sign-on) |
 | `./run.sh migrate` | **manual only** (never part of `up`): for an install that used the old password login, copy its people into LLDAP |
@@ -418,6 +419,9 @@ git pull && ./run.sh up        # a git checkout: rebuilds the changed images, th
 release, so the two can't drift apart. `update` downloads the release's bundle into a temporary folder, copies in its files (never `.env`,
 certificates or data), replaces `run.sh` last (as a new file, so the running shell isn't disturbed) and runs `./run.sh up` from the new one.
 
+Once every container of the new version is up, `up` on a release install removes the `api`, `web`, `claude` and `gateway` images of other versions. While any
+container is stopped, starting or unhealthy they are all kept. Going back to an older release downloads its images again.
+
 The `api` container runs `alembic upgrade head` on start. Rubric versions and AI/TA grade columns are kept; the users, passwords and groups
 in LLDAP are untouched.
 
@@ -430,6 +434,19 @@ all still there. If this install used the old password login, `up` also tells yo
 `./run.sh down` stops the stack and keeps data. Removing the volumes (`papergrader_dbdata`, `papergrader_storage`, `papergrader_claude-home`,
 `papergrader_caddy_data`) **deletes** the database (grades **and** the LLDAP users), the stored scans, the Claude login and Caddy's state.
 Delete `.env` as well to get new secrets. Neither a reset nor `up` ever re-imports old users: that is only ever `./run.sh migrate`, run by you.
+
+### Self-destruct
+
+`./run.sh self-destruct` removes the grader from the machine for good: **there is no backup and no undo** (take one first, see [Backups](#backups)). It lists what it
+will delete, then needs you to type `permanently delete paper grader and all its data` in a terminal (no flag or pipe replaces that).
+
+- **Podman:** the project's containers, pod, networks and volumes, its images of every version, and the Postgres, LLDAP and Tinyauth images (plus the build
+  base images in a git checkout). An image another container uses is kept.
+- **Files:** `.env`, certificates, extra-domain files, `backgrounds/`, `.venv` and logs; in a release folder also `run.sh`, `docker-compose.yml` and `.env.example`.
+  The folder itself is removed only if nothing else is in it. A git checkout keeps its source.
+- **Not touched:** podman and podman-compose, podman's build cache (`podman system prune`), and backups or downloads you made.
+
+It acts on the podman of the user who runs it. If any container, volume or network can't be removed, no files are deleted, so you can fix it and run it again.
 
 ## Restarts, reboots and durability
 
