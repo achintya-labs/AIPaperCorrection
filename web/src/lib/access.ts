@@ -28,6 +28,7 @@ export function pickTab(hash: string, permissions: readonly Permission[] | undef
 
 /** Page access, checked by the middleware. /admin/exams is the Exams section; the rest of /admin (people) is admins only. */
 export function pageAllowed(path: string, user: { role: string; permissions?: readonly Permission[] }): boolean {
+  if (/^\/admin\/exams\/\d+\/moodle\/?$/.test(path)) return can(user.permissions, "papers.manage");
   if (path === "/admin/exams" || path.startsWith("/admin/exams/")) return can(user.permissions, "exams.view");
   if (path === "/admin" || path.startsWith("/admin/")) return user.role === "admin";
   return true;

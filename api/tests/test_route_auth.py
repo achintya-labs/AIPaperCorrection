@@ -56,6 +56,10 @@ def test_every_route_has_expected_auth_dependency(client):
         ("PATCH", "/students/{student_id}"),
         ("GET", "/exams/{exam_id}/export.tsv"),
         ("GET", "/exams/{exam_id}/export.zip"),
+        ("POST", "/exams/{exam_id}/moodle/preview"),
+        ("POST", "/exams/{exam_id}/moodle/worksheet"),
+        ("POST", "/exams/{exam_id}/moodle/chunks"),
+        ("POST", "/exams/{exam_id}/moodle/feedback.zip"),
         ("GET", "/exams/{exam_id}/overview"),
         ("GET", "/exams/{exam_id}/overview.csv"),
     }

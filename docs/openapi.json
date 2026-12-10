@@ -205,6 +205,152 @@
         "title": "Body_auto_split_import_exams__exam_id__imports_auto_split_post",
         "type": "object"
       },
+      "Body_export_chunks_exams__exam_id__moodle_chunks_post": {
+        "properties": {
+          "exclude": {
+            "default": "",
+            "title": "Exclude",
+            "type": "string"
+          },
+          "include_unreviewed": {
+            "default": false,
+            "title": "Include Unreviewed",
+            "type": "boolean"
+          },
+          "match_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Column"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "scale": {
+            "default": false,
+            "title": "Scale",
+            "type": "boolean"
+          },
+          "worksheet": {
+            "format": "binary",
+            "title": "Worksheet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worksheet"
+        ],
+        "title": "Body_export_chunks_exams__exam_id__moodle_chunks_post",
+        "type": "object"
+      },
+      "Body_export_feedback_zip_exams__exam_id__moodle_feedback_zip_post": {
+        "properties": {
+          "exclude": {
+            "default": "",
+            "title": "Exclude",
+            "type": "string"
+          },
+          "include_unreviewed": {
+            "default": false,
+            "title": "Include Unreviewed",
+            "type": "boolean"
+          },
+          "match_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Column"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "scale": {
+            "default": false,
+            "title": "Scale",
+            "type": "boolean"
+          },
+          "worksheet": {
+            "format": "binary",
+            "title": "Worksheet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worksheet"
+        ],
+        "title": "Body_export_feedback_zip_exams__exam_id__moodle_feedback_zip_post",
+        "type": "object"
+      },
+      "Body_export_worksheet_exams__exam_id__moodle_worksheet_post": {
+        "properties": {
+          "exclude": {
+            "default": "",
+            "title": "Exclude",
+            "type": "string"
+          },
+          "include_unreviewed": {
+            "default": false,
+            "title": "Include Unreviewed",
+            "type": "boolean"
+          },
+          "match_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Column"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "scale": {
+            "default": false,
+            "title": "Scale",
+            "type": "boolean"
+          },
+          "worksheet": {
+            "format": "binary",
+            "title": "Worksheet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worksheet"
+        ],
+        "title": "Body_export_worksheet_exams__exam_id__moodle_worksheet_post",
+        "type": "object"
+      },
       "Body_import_submissions_exams__exam_id__imports_post": {
         "properties": {
           "assign": {
@@ -253,6 +399,51 @@
           "files"
         ],
         "title": "Body_import_submissions_exams__exam_id__imports_post",
+        "type": "object"
+      },
+      "Body_preview_export_exams__exam_id__moodle_preview_post": {
+        "properties": {
+          "exclude": {
+            "default": "",
+            "title": "Exclude",
+            "type": "string"
+          },
+          "include_unreviewed": {
+            "default": false,
+            "title": "Include Unreviewed",
+            "type": "boolean"
+          },
+          "match_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Column"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "scale": {
+            "default": false,
+            "title": "Scale",
+            "type": "boolean"
+          },
+          "worksheet": {
+            "format": "binary",
+            "title": "Worksheet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worksheet"
+        ],
+        "title": "Body_preview_export_exams__exam_id__moodle_preview_post",
         "type": "object"
       },
       "BulkAssignIn": {
@@ -456,6 +647,35 @@
         "title": "BulkQuestionRegradeOut",
         "type": "object"
       },
+      "Chunks": {
+        "properties": {
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/Part"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "plan": {
+            "title": "Plan",
+            "type": "string"
+          },
+          "too_large": {
+            "items": {
+              "$ref": "#/components/schemas/TooLarge"
+            },
+            "title": "Too Large",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "parts",
+          "too_large"
+        ],
+        "title": "Chunks",
+        "type": "object"
+      },
       "Criterion": {
         "properties": {
           "description": {
@@ -525,6 +745,29 @@
           "id"
         ],
         "title": "ExamOut",
+        "type": "object"
+      },
+      "ExamPerson": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "student_id": {
+            "title": "Student Id",
+            "type": "string"
+          },
+          "submission_id": {
+            "title": "Submission Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "submission_id",
+          "student_id",
+          "name"
+        ],
+        "title": "ExamPerson",
         "type": "object"
       },
       "GradeOut": {
@@ -835,6 +1078,31 @@
         "title": "ImportResult",
         "type": "object"
       },
+      "MaxGrade": {
+        "properties": {
+          "exam": {
+            "title": "Exam",
+            "type": "number"
+          },
+          "worksheet": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worksheet"
+          }
+        },
+        "required": [
+          "worksheet",
+          "exam"
+        ],
+        "title": "MaxGrade",
+        "type": "object"
+      },
       "MeOut": {
         "properties": {
           "email": {
@@ -975,6 +1243,34 @@
         "title": "PageOut",
         "type": "object"
       },
+      "Part": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "part": {
+            "title": "Part",
+            "type": "integer"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "part",
+          "filename",
+          "size_bytes",
+          "count"
+        ],
+        "title": "Part",
+        "type": "object"
+      },
       "PasswordChange": {
         "properties": {
           "current_password": {
@@ -995,6 +1291,70 @@
           "new_password"
         ],
         "title": "PasswordChange",
+        "type": "object"
+      },
+      "Preview": {
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "match_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Column"
+          },
+          "max_grade": {
+            "$ref": "#/components/schemas/MaxGrade"
+          },
+          "only_in_exam": {
+            "items": {
+              "$ref": "#/components/schemas/ExamPerson"
+            },
+            "title": "Only In Exam",
+            "type": "array"
+          },
+          "only_in_worksheet": {
+            "items": {
+              "$ref": "#/components/schemas/WorksheetPerson"
+            },
+            "title": "Only In Worksheet",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RowOut"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "columns",
+          "match_column",
+          "max_grade",
+          "rows",
+          "only_in_worksheet",
+          "only_in_exam",
+          "warnings"
+        ],
+        "title": "Preview",
         "type": "object"
       },
       "ProposedSplit": {
@@ -1198,6 +1558,86 @@
         "title": "Role",
         "type": "string"
       },
+      "RowOut": {
+        "properties": {
+          "current_grade": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Grade"
+          },
+          "identifier": {
+            "title": "Identifier",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "new_grade": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Grade"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "student_id": {
+            "title": "Student Id",
+            "type": "string"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submission Id"
+          }
+        },
+        "required": [
+          "identifier",
+          "name",
+          "student_id",
+          "submission_id",
+          "state",
+          "reason",
+          "current_grade",
+          "new_grade",
+          "reviewed"
+        ],
+        "title": "RowOut",
+        "type": "object"
+      },
       "RubricIn": {
         "properties": {
           "questions": {
@@ -1353,6 +1793,17 @@
           "failed"
         ],
         "title": "SplitJobStatus",
+        "type": "string"
+      },
+      "State": {
+        "enum": [
+          "new",
+          "unchanged",
+          "override",
+          "kept",
+          "skipped"
+        ],
+        "title": "State",
         "type": "string"
       },
       "StudentIn": {
@@ -1668,6 +2119,29 @@
         "title": "SubmissionStatus",
         "type": "string"
       },
+      "TooLarge": {
+        "properties": {
+          "identifier": {
+            "title": "Identifier",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "identifier",
+          "name",
+          "size_bytes"
+        ],
+        "title": "TooLarge",
+        "type": "object"
+      },
       "UsageOut": {
         "properties": {
           "checked_at": {
@@ -1883,6 +2357,29 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "WorksheetPerson": {
+        "properties": {
+          "identifier": {
+            "title": "Identifier",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "student_id": {
+            "title": "Student Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identifier",
+          "name",
+          "student_id"
+        ],
+        "title": "WorksheetPerson",
         "type": "object"
       }
     }
@@ -2751,6 +3248,220 @@
         "summary": "Retry Auto Split",
         "tags": [
           "import"
+        ]
+      }
+    },
+    "/exams/{exam_id}/moodle/chunks": {
+      "post": {
+        "operationId": "export_chunks_exams__exam_id__moodle_chunks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "title": "Exam Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_export_chunks_exams__exam_id__moodle_chunks_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Chunks"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Chunks",
+        "tags": [
+          "moodle"
+        ]
+      }
+    },
+    "/exams/{exam_id}/moodle/feedback.zip": {
+      "post": {
+        "operationId": "export_feedback_zip_exams__exam_id__moodle_feedback_zip_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "title": "Exam Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "part",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Part",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_export_feedback_zip_exams__exam_id__moodle_feedback_zip_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Feedback Zip",
+        "tags": [
+          "moodle"
+        ]
+      }
+    },
+    "/exams/{exam_id}/moodle/preview": {
+      "post": {
+        "operationId": "preview_export_exams__exam_id__moodle_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "title": "Exam Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_preview_export_exams__exam_id__moodle_preview_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Export",
+        "tags": [
+          "moodle"
+        ]
+      }
+    },
+    "/exams/{exam_id}/moodle/worksheet": {
+      "post": {
+        "operationId": "export_worksheet_exams__exam_id__moodle_worksheet_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "title": "Exam Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_export_worksheet_exams__exam_id__moodle_worksheet_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Worksheet",
+        "tags": [
+          "moodle"
         ]
       }
     },

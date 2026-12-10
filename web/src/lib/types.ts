@@ -128,3 +128,29 @@ export interface Usage {
   checked_at: string;
   windows: UsageWindow[];
 }
+
+export type MoodleRowState = "new" | "unchanged" | "override" | "kept" | "skipped";
+export interface MoodlePreviewRow {
+  identifier: string;
+  name: string;
+  student_id: string;
+  state: MoodleRowState;
+  reason: string | null;
+  current_grade: number | null;
+  new_grade: number | null;
+  reviewed: boolean;
+}
+export interface MoodleWorksheetOnly { identifier: string; name: string; student_id: string }
+export interface MoodleExamOnly { submission_id: number; student_id: string; name: string }
+export interface MoodlePreview {
+  columns: string[];
+  match_column: string | null;
+  max_grade: { worksheet: number | null; exam: number | null };
+  rows: MoodlePreviewRow[];
+  only_in_worksheet: MoodleWorksheetOnly[];
+  only_in_exam: MoodleExamOnly[];
+  warnings: string[];
+}
+export interface MoodleChunkPart { part: number; filename: string; size_bytes: number; count: number }
+export interface MoodleTooLarge { identifier: string; name: string; size_bytes: number }
+export interface MoodleChunks { plan: string; parts: MoodleChunkPart[]; too_large: MoodleTooLarge[] }

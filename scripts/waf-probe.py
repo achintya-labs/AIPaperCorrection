@@ -106,6 +106,11 @@ add("import: combined pdf + csv", "POST", "/api/exams/1/imports",
     data={"assign": "round_robin", "dry_run": "false"})
 add("auto-split upload + roster csv", "POST", "/api/exams/1/imports/auto-split",
     files=[("file", ("combined-answers.pdf", pdf_small, "application/pdf")), ("roll_numbers_csv", ("roll.csv", csv_roll, "text/csv"))])
+worksheet = ("Identifier,Full name,Email address,Grade,Feedback comments\r\n"
+             "Participant 1,A B,a@x.io,5.00,\"<p>SELECT * FROM t WHERE '1'='1'; DROP TABLE t;-- <script>alert(1)</script> ../../etc/passwd $(id)</p>\"\r\n").encode("utf-8-sig")
+for route in ("preview", "worksheet", "chunks", "feedback.zip?part=2"):
+    add(f"moodle {route}", "POST", f"/api/exams/1/moodle/{route}",
+        files=[("worksheet", ("Grades-Quiz 1 (CS).csv", worksheet, "text/csv"))], data={"overwrite": "true", "exclude": "Participant 2,Participant 3"})
 for mb in ((14, 30, 100) if not os.environ.get("SKIP_BIG") else (14,)):
     blob = b"%PDF-1.4\n" + os.urandom(mb * 1024 * 1024)
     add(f"import: {mb} MB pdf", "POST", "/api/exams/1/imports", files=[("files", ("EE24B019.pdf", blob, "application/pdf"))], data={"dry_run": "true"})

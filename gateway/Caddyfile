@@ -47,6 +47,9 @@
 			# Scan uploads (multipart PDFs/CSVs): CRS buffers the whole body and rejects anything over 13 MB (413), and a PDF's bytes can only
 			# produce false positives. Skip body buffering/inspection on exactly the two upload routes; the app enforces the real size limit.
 			SecRule REQUEST_URI "@rx ^/api/exams/[0-9]+/imports(/auto-split)?$" "id:10031,phase:1,pass,nolog,ctl:requestBodyAccess=Off"
+			# Moodle export: the multipart upload is the grading worksheet, full of existing feedback text (code, HTML) and student addresses, which CRS reads
+			# as attacks. Same treatment as the scan uploads, on exactly those four routes (the query is the ZIP part number).
+			SecRule REQUEST_URI "@rx ^/api/exams/[0-9]+/moodle/(preview|worksheet|chunks|feedback\.zip(\?part=[0-9]+)?)$" "id:10035,phase:1,pass,nolog,ctl:requestBodyAccess=Off"
 			# Free text typed by admins and TAs: rubric questions, expected answers and criteria (code, SQL, shell, HTML, maths such as sqrt(
 			# and ../ are all legitimate course content), and TA feedback on a grade. Only those JSON fields, only on those routes.
 			SecRule REQUEST_URI "@rx ^/api/exams/[0-9]+/(rubrics|rubric\.pdf)$" "id:10032,phase:1,pass,nolog,ctl:ruleRemoveTargetByTag=attack-sqli;ARGS:/^json\.questions\./,ctl:ruleRemoveTargetByTag=attack-xss;ARGS:/^json\.questions\./,ctl:ruleRemoveTargetByTag=attack-rce;ARGS:/^json\.questions\./,ctl:ruleRemoveTargetByTag=attack-lfi;ARGS:/^json\.questions\./,ctl:ruleRemoveTargetByTag=attack-injection-php;ARGS:/^json\.questions\./,ctl:ruleRemoveTargetByTag=attack-injection-generic;ARGS:/^json\.questions\./"

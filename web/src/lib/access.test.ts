@@ -29,4 +29,7 @@ test("pages: TAs get the exams section but not the rest of /admin", () => {
   assert.equal(pageAllowed("/", ta), true);
   assert.equal(pageAllowed("/admin/users", { role: "admin", permissions: ADMIN }), true);
   assert.equal(pageAllowed("/admin/exams", { role: "ta" }), false);
+  assert.equal(pageAllowed("/admin/exams/7/moodle", ta), false);
+  assert.equal(pageAllowed("/admin/exams/7/moodle", { role: "admin", permissions: ADMIN }), false);
+  assert.equal(pageAllowed("/admin/exams/7/moodle", { role: "admin", permissions: [...ADMIN, "papers.manage"] }), true);
 });

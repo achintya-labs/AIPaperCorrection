@@ -27,6 +27,11 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
   const latestRubric = rubricVersions[0]?.version ?? null;
   // The bulk "re-evaluate questions" panel: which rubric version, which of its questions, and whether to override TA reviews.
   const [rq, setRq] = useState<{ version: number; rubric: Rubric | null; numbers: Set<string>; force: boolean } | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportBoxRef = useRef<HTMLDivElement>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
+  const closeExport = useCallback(() => setExportOpen(false), []);
+  useDismiss(exportOpen, exportBoxRef, closeExport, exportBtnRef);
 
   const load = useCallback(
     () => api<Submission[]>(`/submissions?exam_id=${examId}&scope=exam`).then(setSubs).catch((e) => setError(errMsg(e))),
@@ -244,9 +249,37 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
         <h2 style={{ margin: 0 }}>Papers</h2>
         {canManage && <div className="row">
           <button type="button" className="primary" disabled={busy} onClick={queueWaiting} title="Grade every paper that is uploaded or failed">Grade all ungraded</button>
-          <a className="btn" href={`/api/exams/${examId}/export.tsv`}>Export grades (TSV)</a>
-          <a className="btn" href={`/api/exams/${examId}/export.zip?raw=true`} title="The original scans of every paper, graded or not">Export raw PDFs (ZIP)</a>
-          <a className="btn" href={`/api/exams/${examId}/export.zip`}>Export PDFs (ZIP)</a>
+          <div ref={exportBoxRef} className="export-menu-wrap">
+            <button
+              ref={exportBtnRef}
+              type="button"
+              className="btn-icon-text"
+              aria-expanded={exportOpen}
+              aria-haspopup="menu"
+              onClick={() => setExportOpen((o) => !o)}
+            >
+              <DownloadIcon />
+              <span>Export</span>
+              <span className="small muted">{exportOpen ? "▲" : "▼"}</span>
+            </button>
+            {exportOpen && (
+              <div className="card menu export-menu" role="menu">
+                <a className="menu-option" role="menuitem" href={`/api/exams/${examId}/export.tsv`} onClick={closeExport}>
+                  Export grades (TSV)
+                </a>
+                <a className="menu-option" role="menuitem" href={`/api/exams/${examId}/export.zip`} onClick={closeExport}>
+                  Export annotated PDFs (ZIP)
+                </a>
+                <a className="menu-option" role="menuitem" href={`/api/exams/${examId}/export.zip?raw=true`}
+                  title="The original scans of every paper, graded or not" onClick={closeExport}>
+                  Export raw PDFs (ZIP)
+                </a>
+                <a className="menu-option" role="menuitem" href={`/admin/exams/${examId}/moodle`} onClick={closeExport}>
+                  Moodle export
+                </a>
+              </div>
+            )}
+          </div>
         </div>}
       </div>
       {error && <Alert tone="bad">{error}</Alert>}

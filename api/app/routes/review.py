@@ -305,10 +305,11 @@ def export_grades(exam_id: int, db: Session = Depends(get_db)):
     w = csv.writer(out, delimiter="\t", lineterminator="\n")
     # Scores and totals first (stable positions for spreadsheets), then one feedback column per question.
     w.writerow(
-        ["student_id", "name", *[f"Q{n}" for n in numbers], "total", "status", "graders", *[f"Q{n} feedback" for n in numbers]]
+        ["student_id", "name", *[f"Q{n}" for n in numbers], "total", "status", "ta_names", "ta_emails", *[f"Q{n} feedback" for n in numbers]]
     )
     for s in subs:
         gs = grades_by_sub.get(s.id, {})
+        tas = sorted(s.tas, key=lambda t: t.email)  # one order for both TA columns, so the nth name goes with the nth email
         scores, feedback = [], []
         for n in numbers:
             g = gs.get(n)
@@ -323,7 +324,8 @@ def export_grades(exam_id: int, db: Session = Depends(get_db)):
                 *["" if x is None else f"{x:g}" for x in scores],
                 "" if total is None else f"{total:g}",
                 s.status.value,
-                _tsv_cell("; ".join(t.email for t in s.tas)),
+                _tsv_cell("; ".join(t.name or t.email for t in tas)),
+                _tsv_cell("; ".join(t.email for t in tas)),
                 *[_tsv_cell(f) for f in feedback],  # free text: no tabs or line breaks, and guarded against formula injection like names
             ]
         )

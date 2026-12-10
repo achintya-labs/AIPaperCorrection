@@ -1,13 +1,14 @@
 # API reference
 
-44 endpoints on the FastAPI service, plus 3 internal endpoints on the Claude runner
+48 endpoints on the FastAPI service, plus 3 internal endpoints on the Claude runner
 ([appendix](#appendix-claude-runner-internal)). The machine-readable spec is [`openapi.json`](openapi.json),
 regenerated with `python scripts/export-openapi.py`. The running API also serves Swagger UI at `/docs`
 (development port only).
 
 - [Conventions](#conventions)
 - [Auth](#auth) · [Exams and rubrics](#exams-and-rubrics) · [Students](#students) · [Submissions](#submissions)
-  · [Import](#import) · [Grading control](#grading-control) · [Review](#review-and-export) · [Health](#health)
+  · [Import](#import) · [Grading control](#grading-control) · [Review](#review-and-export)
+  · [Moodle export](#moodle-export) · [Health](#health)
 
 ## Conventions
 
@@ -552,7 +553,8 @@ un-approving any grade makes it `ready_for_review` again.
 ### `GET /exams/{exam_id}/export.tsv`
 Needs `papers.manage` (admin). A **tab-separated** download (`text/tab-separated-values; charset=utf-8`,
 `Content-Disposition: attachment; filename="exam-{id}-grades.tsv"`), one line per paper. Columns, in order: `student_id, name`, one
-`Q<number>` score column per question (latest rubric), `total, status, graders`, then one `Q<number> feedback` column per question.
+`Q<number>` score column per question (latest rubric), `total, status, ta_names, ta_emails`, then one `Q<number> feedback` column per question.
+`ta_names` and `ta_emails` list the paper's assigned TAs, separated by `; ` and in the same order (a TA with no name shows their email in both).
 Scores and totals come first so their positions are stable for spreadsheet formulas. A question's score and its feedback each use the
 TA's `final_*` value when set, otherwise Claude's `ai_*` value; the paper's `status` tells you whether it was reviewed.
 Free text (names, ids, feedback) is made safe for reading by anything: a tab becomes a space and every line break becomes ` | `, so a plain
@@ -602,6 +604,53 @@ Bad `ids` → **422**.
 
 ```sh
 curl -s -b jar -o papers.zip $API/exams/1/export.zip
+```
+
+---
+
+## Moodle export
+
+Fills a Moodle assignment's **offline grading worksheet** and builds the **feedback-file ZIPs** to upload back. All four need `papers.manage` (admin) and take the
+same `multipart/form-data`. Nothing is stored: each call sends the worksheet and options again.
+
+| Field | Meaning |
+|---|---|
+| `worksheet` | The CSV downloaded from Moodle (UTF-8, English column names, at most 5 MB). Needs `Identifier` and `Grade` columns |
+| `match_column` | Column holding the student ID. Omitted: the column matching the most students of the exam (a whole cell, the part of an address before `@`, or one word of it) |
+| `overwrite` | `true`: replace grades and feedback already in the worksheet. Default `false` |
+| `include_unreviewed` | `true`: also export papers with grades no TA has reviewed. Default `false` |
+| `scale` | `true`: rescale each total to the worksheet's `Maximum Grade`. Default `false` |
+| `exclude` | Comma-separated `Identifier` values to leave untouched |
+
+A paper's mark is the sum over its questions of the TA's `final_score`, else Claude's `ai_score`, rounded to 2 decimals; a total below zero becomes 0. Only the `Grade` and
+`Feedback comments` cells of rows that get a mark change; every other cell is returned as it was read. Feedback is one line per question, as HTML. With `overwrite` off,
+a row with a different grade is left alone, and so is feedback already written on any row. A row gets no mark when it is excluded, has no paper, matches the same paper as another row,
+has `Grade can be changed` = `No`, or the paper is not graded, not reviewed, lacks a mark on a question, exceeds the maximum grade, or the existing grade is not a number.
+
+Errors on all four: **404** exam, **413** worksheet too large, **422** not a grading worksheet or unknown `match_column`.
+
+### `POST /exams/{exam_id}/moodle/preview`
+**200**: `{columns, match_column, max_grade: {worksheet, exam}, rows, only_in_worksheet, only_in_exam, warnings}`. `match_column` is `null` when no column matches
+and `max_grade.worksheet` is `null` without a `Maximum Grade` column. Each of `rows` (every worksheet row) is
+`{identifier, name, student_id, submission_id, state, reason, current_grade, new_grade, reviewed}`; `state` is `new` (no grade there yet), `unchanged` (same grade),
+`override` (a different grade will be replaced), `kept` (a different grade stays) or `skipped` (see `reason`). `only_in_worksheet` is `[{identifier, name, student_id}]`
+and `only_in_exam` is `[{submission_id, student_id, name}]`.
+
+### `POST /exams/{exam_id}/moodle/worksheet`
+**200**: the filled CSV (`text/csv`, `exam-{id}-moodle-grades.csv`), for Moodle's *Upload grading worksheet*.
+
+### `POST /exams/{exam_id}/moodle/chunks`
+Renders the annotated PDFs and splits them into ZIPs of at most 100 MB (10^8 bytes), in worksheet order. PDFs are made for rows in state `new`, `unchanged` or `override`.
+**200**: `{plan, parts: [{part, filename, size_bytes, count}], too_large: [{identifier, name, size_bytes}]}`; `too_large` PDFs fit in no ZIP. **409** a scan file is missing.
+
+### `POST /exams/{exam_id}/moodle/feedback.zip`
+Query `part` (from 1). Optional extra field `plan` (from `/chunks`). **200**: that ZIP, for Moodle's *Upload multiple feedback files in a zip* (the assignment needs
+**Feedback files** enabled). Files are named `<Full name>_<participant number>_assignsubmission_file_<student_id>.pdf`; underscores in a name become spaces, and a
+row with no number in `Identifier` gets no file. **404** no such part. **409** `plan` no longer matches (marks or papers changed), or a scan file is missing.
+
+```sh
+curl -s -b jar -H 'origin: https://localhost:8443' -F worksheet=@grades.csv -F overwrite=false \
+     -o part1.zip "$API/exams/1/moodle/feedback.zip?part=1"
 ```
 
 ---

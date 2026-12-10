@@ -129,6 +129,7 @@ tr:last-child td { border-bottom: 0; }
 /* Wide tables scroll sideways inside their card instead of stretching the page on small screens. */
 .table-card { padding: 0; overflow-x: auto; max-width: 100%; }
 .table-card table { min-width: 640px; }
+.table-card.compact table { min-width: 0; }
 .table-card th, .table-card td { white-space: nowrap; }
 .table-card td { vertical-align: middle; height: 3.15rem; }
 .table-card td.tas-cell, .table-card td.wrap { white-space: normal; }
@@ -438,6 +439,18 @@ label.check.multiselect-option:hover, label.check.multiselect-option.selected { 
 }
 .menu-option:hover:not(:disabled), .menu-option[aria-selected="true"] { background: var(--info-bg); }
 .menu-option[aria-selected="true"] { color: var(--info); font-weight: 600; }
+a.menu-option { text-decoration: none; color: var(--text); }
+
+.export-menu-wrap { position: relative; }
+.export-menu { min-width: 14rem; }
+
+/* moodle export */
+.moodle-parts { display: grid; gap: .6rem; }
+.moodle-part {
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap;
+  padding: .65rem .85rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+}
+.moodle-part-info { display: grid; gap: .15rem; min-width: 0; }
 
 /* exam overview */
 .overview-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1rem; }
@@ -480,6 +493,9 @@ label.check.multiselect-option:hover, label.check.multiselect-option.selected { 
   .tabs button { flex: 1 0 auto; white-space: nowrap; padding: .5rem .75rem; text-align: center; }
 
   main .row > .row,
+  main .row > .export-menu-wrap,
+  main .export-menu-wrap > button,
+  main .moodle-part > button,
   main .review-bar-right,
   main .review-bar-right > .row {
     width: 100%;

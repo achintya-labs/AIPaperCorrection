@@ -1,0 +1,10 @@
+---
+import Layout from "../../../../layouts/Layout.astro";
+import MoodleExport from "../../../../components/MoodleExport";
+import { can } from "../../../../lib/access";
+
+const id = Number(Astro.params.id);
+if (!Number.isInteger(id) || id < 1) return new Response("Not found", { status: 404 });
+if (!can(Astro.locals.user?.permissions, "papers.manage")) return Astro.redirect(`/admin/exams/${id}`);
+---
+<Layout title={`Moodle export · Exam #${id}`}><MoodleExport examId={id} client:load /></Layout>
