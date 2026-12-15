@@ -72,12 +72,16 @@ On every request it forwards the browser's `Cookie` header to Tinyauth (`GET /ap
 sent by a client are ignored. An **LDAP login** is then looked up in LDAP by the **uid** it signed in as (never by its `mail`, which could be edited);
 any other provider (Google, ...) by the email Tinyauth returns. Members of the admin / TA group are admins / TAs, anyone else
 gets **403** "Your account is not enrolled in Paper Grader". No cookie, or one Tinyauth rejects, is **401**; an unreachable Tinyauth or directory is
-**503**. The answer is cached for a few seconds per cookie. The `users` table is only a cache kept in step with LDAP, so people are added, renamed,
+**503** (the API logs the reason). The answer is cached for a few seconds per cookie.
+**Tinyauth's CSRF guard.** Newer Tinyauth builds (the `nightly` after 5.2.0) answer a bare `GET /api/context/user` or `POST /api/user/logout` with a
+**403 "Forbidden"** unless the request carries Tinyauth's CSRF cookie and an `x-csrf-token` header (browsers have both; the API forwarded only the session
+cookie). The API therefore retries a 403 once: it calls `GET /api/context/app` with the visitor's cookie, takes the token from `app.csrf` and the
+CSRF cookie from `Set-Cookie`, and repeats the call with both. Tinyauth 5.2.0 never answers 403, so nothing changes there. The `users` table is only a cache kept in step with LDAP, so people are added, renamed,
 promoted and removed in LLDAP (not through this API).
 
 ### `POST /auth/logout`
 Public (needs only the Tinyauth cookie, so it also works for someone who is signed in but not enrolled). **Ends the Tinyauth session** (the API calls Tinyauth's logout with the visitor's cookie) and passes on
-Tinyauth's `Set-Cookie`, which clears the cookie in the browser. **204**, also without a cookie (nothing to end). **503** if Tinyauth can't be reached.
+Tinyauth's `Set-Cookie`, which clears the cookie in the browser. **204**, also without a cookie (nothing to end). **503** if Tinyauth can't be reached. Newer Tinyauth builds also need the CSRF cookie and token on this POST; the API adds them (see [Auth](#auth)), and without that the cookie would never be cleared.
 
 ### `GET /auth/me`
 Any. **200** → `UserOut`. **401** if not signed in, **403** if signed in but not enrolled, **409** if the person's email is already held by another account that still exists in the directory.

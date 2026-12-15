@@ -108,7 +108,9 @@ browser -> gateway (Caddy + Coraza WAF + OWASP CRS) -> tinyauth (login: LDAP use
 - **Who is signed in, and who may use the app.** The browser holds Tinyauth's session cookie. For every request the API forwards that cookie to
   Tinyauth (`GET /api/context/user`) and believes only the answer: an expired or forged cookie is "not signed in" (401), and a
   `Remote-Email` header (or any identity header) sent by a client is ignored, so nothing else on the private network can pose as an admin. The answer is cached for a
-  few seconds per cookie. Who the person is depends on how they signed in: an **LDAP login** is the person with the LDAP **uid** they signed in as (their login name, which cannot
+  few seconds per cookie. The `nightly` Tinyauth (newer than 5.2.0) has a CSRF guard that answers such calls with 403 unless they carry its CSRF cookie and `x-csrf-token`;
+  the API handles that itself (it fetches both from `GET /api/context/app` and retries, for the identity check and for logout; details in `api.md` under Auth). Calls from the gateway
+  (`forward_auth` uses `/api/auth/caddy`, which Tinyauth exempts) and from browsers are not affected. Who the person is depends on how they signed in: an **LDAP login** is the person with the LDAP **uid** they signed in as (their login name, which cannot
   be changed), never their `mail`, so editing a mail attribute cannot make someone become another person; a **Google** (or other provider) login is the email Tinyauth reports, which the
   provider vouches for. That person is looked up in LDAP (a read-only bind account): members of **`papergrader_admins`** are admins,
   members of **`papergrader_tas`** are TAs, anyone in neither gets "not enrolled" (403). Manage people in LLDAP
@@ -548,7 +550,8 @@ the repository yet; see [libraries.md](libraries.md#testing-and-quality).
 | 403 "Cross-site POST form submissions are forbidden" | Host not in `ALLOWED_HOSTS` (edit `.env`, recreate `web`), or your own client is not sending an `Origin` header |
 | 413 on upload | File over `MAX_UPLOAD_MB`, or a reverse proxy body-size limit |
 | Everyone logged out suddenly | Tinyauth restarted without its session store, or its secrets changed; people just sign in again |
-| "The sign-in service is unavailable" (503) | The API can't reach Tinyauth (`./run.sh status`, `./run.sh logs sso`) |
+| "The sign-in service is unavailable" (503), or "Temporarily unavailable" after signing in | The API can't reach Tinyauth, or Tinyauth refused its call. `./run.sh compose logs --tail 50 api` names the cause (`sign-in service ...: ... failed`). A 403 there is Tinyauth's CSRF guard: use an API image with the CSRF retry (see "Who is signed in" above) |
+| Log out does nothing (you stay signed in) | Same cause: Tinyauth's CSRF guard refused `POST /api/user/logout` and the API answered 503; fixed by the same retry |
 | Compose: "set CLAUDE_RUNNER_TOKEN in .env" | A required variable is empty |
 | Interactive login hangs or fails in the container | Use `./run.sh claude-token` or an API key |
 | Containers don't come back after a host reboot (podman) | Rootless podman needs lingering and `podman-restart.service`; see [Podman (rootless)](#podman-rootless) |

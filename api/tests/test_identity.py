@@ -16,8 +16,10 @@ def req(headers: dict[str, str]) -> Request:
 @pytest.fixture(autouse=True)
 def fresh_cache():
     identity._cache.clear()
+    identity._needs_csrf.clear()
     yield
     identity._cache.clear()
+    identity._needs_csrf.clear()
 
 
 def fake_tinyauth(monkeypatch, answers):
@@ -124,7 +126,7 @@ def test_csrf_guarded_tinyauth_is_retried_with_cookie_and_token(monkeypatch):
         seen.append((url.rsplit("/", 1)[1], headers))
         req = httpx.Request("GET", url)
         if url.endswith("/context/app"):
-            return httpx.Response(200, json={"app": {"csrf": "tok"}}, headers=[("set-cookie", "csrf=sec; Path=/")], request=req)
+            return httpx.Response(200, json={"app": {"csrf": "tok"}}, headers=[("set-cookie", "csrf=sec; Path=/; Domain=public.example; Secure")], request=req)
         if headers.get("x-csrf-token") == "tok" and "csrf=sec" in headers["Cookie"]:
             return httpx.Response(200, json=OK, request=req)
         return httpx.Response(403, json={"message": "Forbidden"}, request=req)
@@ -133,3 +135,25 @@ def test_csrf_guarded_tinyauth_is_retried_with_cookie_and_token(monkeypatch):
     who = identity.get_identity(req({"cookie": "s=1"}))
     assert who.email == "ann@x.io"
     assert [n for n, _ in seen] == ["user", "app", "user"]
+    assert seen[-1][1]["Cookie"] == "s=1; csrf=sec"
+    identity._cache.clear()
+    seen.clear()
+    identity.get_identity(req({"cookie": "s=1; csrf=old"}))  # known now: no first attempt; their stale csrf cookie is replaced
+    assert [n for n, _ in seen] == ["app", "user"] and seen[-1][1]["Cookie"] == "s=1; csrf=sec"
+
+
+def test_logout_retries_with_csrf_when_tinyauth_demands_it(monkeypatch):
+    def get(url, headers, timeout):
+        return httpx.Response(200, json={"app": {"csrf": "tok"}}, headers=[("set-cookie", "csrf=sec; Path=/")], request=httpx.Request("GET", url))
+
+    def post(url, headers, timeout):
+        req = httpx.Request("POST", url)
+        if headers.get("x-csrf-token") == "tok" and "csrf=sec" in headers["Cookie"]:
+            return httpx.Response(200, json={}, headers=[("set-cookie", "s=; Path=/; Max-Age=0")], request=req)
+        return httpx.Response(403, json={"message": "Forbidden"}, request=req)
+
+    monkeypatch.setattr(identity.httpx, "get", get)
+    monkeypatch.setattr(identity.httpx, "post", post)
+    from fastapi import Request
+    r = Request({"type": "http", "headers": [(b"cookie", b"s=1"), (b"host", b"h")]})
+    assert identity.logout(r) == ["s=; Path=/; Max-Age=0"]

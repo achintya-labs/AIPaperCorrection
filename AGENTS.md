@@ -49,7 +49,7 @@ Request path: browser -> Caddy (WAF) -> Tinyauth login (LDAP or Google) -> Astro
 - **Exports** are TSV (`/exams/{id}/export.tsv`): cells hold no tab or line break; text starting `= + - @` is prefixed with `'` (formula injection). The overview export is still CSV (numbers only).
 - **Gateway changes** (Caddyfile, WAF exclusions) ship in the gateway image: they need a release (or `./run.sh caddy FILE` on a live server). New JSON fields with free text/passwords often need a CRS exclusion.
 - **Generated, git-ignored:** `docker-compose.domains.yml`, `gateway/sites/domains.caddy`, `gateway/tls/*`, `.env` (never overwritten by `run.sh`). Image tags are version-locked in release bundles.
-- **Tinyauth** is pinned (`TINYAUTH_VERSION`, default v5.2.0). Known bug fixed upstream after 5.2.0: a failed LDAP login left its shared connection unauthenticated (issue #1161); the `nightly` image has it.
+- **Tinyauth** is pinned (`TINYAUTH_VERSION`, default v5.2.0). Known bug fixed upstream after 5.2.0: a failed LDAP login left its shared connection unauthenticated (issue #1161); the `nightly` image has it. The nightly also added a CSRF guard (403 without its CSRF cookie + `x-csrf-token`, except `/api/context/app` and `/api/auth/*`): every API-to-Tinyauth call must go through `auth/identity.py`, which retries with them (`_csrf_headers`); a new call there needs the same.
 - Git: do not commit or push unless asked. Keep changes minimal and match the surrounding style; tests for new behaviour go next to the existing ones.
 
 ## Where to change what

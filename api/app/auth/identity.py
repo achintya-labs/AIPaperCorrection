@@ -44,24 +44,34 @@ def _instance_for(host: str) -> str:
     return s.tinyauth_url.rstrip("/")
 
 
-def _csrf_retry(base: str, cookie: str) -> httpx.Response:
+def _csrf_headers(base: str, cookie: str) -> dict[str, str]:
     """Newer Tinyauth (nightly after 5.2.0) refuses GET /api/context/user without its CSRF double-submit: the CSRF cookie plus an
     `x-csrf-token` header. Both come from GET /api/context/app (cookie in Set-Cookie when the visitor has none yet, token in app.csrf)."""
     app = httpx.get(f"{base}/api/context/app", headers={"Cookie": cookie}, timeout=5.0)
     app.raise_for_status()
     token = str(((app.json().get("app") or {}).get("csrf")) or "")
-    extra = "; ".join(f"{k}={v}" for k, v in app.cookies.items())
-    headers = {"Cookie": f"{cookie}; {extra}" if extra else cookie}
+    # The cookie Tinyauth hands out carries the public Domain, which a cookie jar would refuse for this internal host name: read the raw
+    # Set-Cookie headers. A cookie of the same name replaces the visitor's (theirs was missing, expired or not accepted).
+    jar = dict(p.strip().partition("=")[::2] for p in cookie.split(";") if "=" in p)
+    for sc in app.headers.get_list("set-cookie"):
+        name, _, value = sc.split(";", 1)[0].strip().partition("=")
+        if name:
+            jar[name] = value
+    headers = {"Cookie": "; ".join(f"{k}={v}" for k, v in jar.items())}
     if token:
         headers["x-csrf-token"] = token
-    return httpx.get(f"{base}/api/context/user", headers=headers, timeout=5.0)
+    return headers
+
+
+_needs_csrf: set[str] = set()  # Tinyauth instances that answered 403 once: ask them with the CSRF cookie + token straight away
 
 
 def _ask_tinyauth(base: str, cookie: str) -> Identity | None:
     try:
-        r = httpx.get(f"{base}/api/context/user", headers={"Cookie": cookie}, timeout=5.0)
-        if r.status_code == 403:
-            r = _csrf_retry(base, cookie)
+        r = None if base in _needs_csrf else httpx.get(f"{base}/api/context/user", headers={"Cookie": cookie}, timeout=5.0)
+        if r is None or r.status_code == 403:
+            _needs_csrf.add(base)
+            r = httpx.get(f"{base}/api/context/user", headers=_csrf_headers(base, cookie), timeout=5.0)
         r.raise_for_status()
         auth = r.json().get("auth") or {}
     except (httpx.HTTPError, ValueError) as e:
@@ -91,8 +101,12 @@ def logout(request: Request) -> list[str]:
     base = _instance_for(_host_of(request))
     try:
         r = httpx.post(f"{base}/api/user/logout", headers={"Cookie": cookie}, timeout=5.0)
+        if r.status_code == 403:  # newer Tinyauth wants its CSRF cookie + token on a POST
+            _needs_csrf.add(base)
+            r = httpx.post(f"{base}/api/user/logout", headers=_csrf_headers(base, cookie), timeout=5.0)
         r.raise_for_status()
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, ValueError) as e:
+        log.warning("sign-in service %s: logout failed: %r", base, e)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The sign-in service is unavailable") from e
     _cache.pop(hashlib.sha256(f"{base}\0{cookie}".encode()).hexdigest(), None)
     return r.headers.get_list("set-cookie")
