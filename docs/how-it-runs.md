@@ -86,7 +86,8 @@ browser -> gateway (Caddy + Coraza WAF + OWASP CRS) -> tinyauth (login: LDAP use
 - **More domains (`EXTRA_DOMAINS`).** To serve the same app on other, unrelated domains, with `./run.sh domains add grader.other.org` (also `remove D`, `set A,B`, `list`; stored as `EXTRA_DOMAINS` in `.env`), which restarts the stack for you.
   Tinyauth's login cookie belongs to one domain, so each extra domain `X` gets its own login portal `auth.X` run by its own Tinyauth
   (`papergrader-sso-<domain>` containers, from the generated `docker-compose.domains.yml`; the Caddy sites go in `gateway/sites/domains.caddy`;
-  both are rewritten on every run, are gitignored, and the generated services also reach the same LLDAP). Everything else is shared: the users, the
+  both are rewritten on every run, are gitignored, and the generated services also reach the same LLDAP). By default (`LDAP_LOGIN_PRIMARY_ONLY=true`) the extra domains' portals do **not**
+  offer LDAP login: only the base domain's does, and the extra ones accept Google (or `TINYAUTH_USERS`); set it to `false` to allow LDAP there too. Everything else is shared: the users, the
   app, the one published port. What to know:
   - People **sign in separately on each domain**; "Log out" ends the session of the domain they are on.
   - Each extra domain `X` has **its own certificate** in `gateway/tls/X/` (`wildcard.crt`, `wildcard.key`, `tls.caddy`; names `X`, `auth.X`, `*.X`), made
@@ -206,6 +207,7 @@ Rows marked *not wired* have a default in `api/app/config.py` but are not passed
 | `ACME_EMAIL` | `admin@example.com` | caddy | Only for public domains (Let's Encrypt); unused with the self-signed certificate |
 | `LDAP_BASE_DN` | `dc=example,dc=com` | lldap, tinyauth, api | The directory's base DN |
 | `LDAP_ADMIN_GROUP`, `LDAP_TA_GROUP` | `papergrader_admins`, `papergrader_tas` | api, lldap-bootstrap | Members are admins / TAs; anyone in neither is "not enrolled" |
+| `LDAP_LOGIN_PRIMARY_ONLY` | `true` | extra tinyauth | `true`: only the base domain's login accepts LDAP (LLDAP) passwords; the sign-in services of the `EXTRA_DOMAINS` are generated without LDAP settings, so they offer only Google (`GOOGLE_CLIENT_ID/SECRET`, `OAUTH_WHITELIST`) and `TINYAUTH_USERS`. People still need their LLDAP group to be let in, whichever way they sign in. `false` (or `0`, `no`, `off`): every domain accepts LDAP logins. Run `./run.sh up` after changing it |
 | `PASSWORD_CHANGE_ENABLED` | `true` | api | Whether people may change their own password on the Account page (needs their current password). `false` hides the form and makes the endpoint answer 403, so only an administrator changes passwords, in LLDAP. Run `./run.sh up` after changing it |
 | `LDAP_OBSERVER_USER`, `LDAP_OBSERVER_PASSWORD` | `tinyauth_observer`, generated | api, tinyauth, lldap-bootstrap | The read-only account the app and Tinyauth bind with (created by `lldap-bootstrap`) |
 | `LLDAP_ADMIN_PASSWORD` | generated | lldap | Password of LLDAP's built-in `admin`, the first app admin. Its email is `BOOTSTRAP_ADMIN_EMAIL` |

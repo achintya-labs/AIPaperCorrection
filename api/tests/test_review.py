@@ -426,3 +426,13 @@ def test_export_keeps_the_orientation_of_rotated_scans(rotation):
     assert (shown.width, shown.height) == (exported.width, exported.height)
     diff = sum(abs(a - b) for a, b in zip(shown.samples, exported.samples)) / len(shown.samples)
     assert diff < 0.5, f"export differs from the page as shown (mean pixel difference {diff:.2f})"
+
+
+def test_exported_pdf_is_byte_for_byte_repeatable():
+    """The Moodle export announces a ZIP part's size from one render and serves it from another: they must be the same bytes
+    (PyMuPDF otherwise writes a new random trailer /ID each time, which changes the length by a few bytes)."""
+    with fitz.open() as src:
+        src.new_page(width=300, height=400)
+        raw = src.tobytes()
+    once = pdf_mod.add_cover_page(pdf_mod.annotate_pdf(raw, {}), "Exam", "S1 · Ann", [], "")
+    assert {pdf_mod.add_cover_page(pdf_mod.annotate_pdf(raw, {}), "Exam", "S1 · Ann", [], "") for _ in range(20)} == {once}

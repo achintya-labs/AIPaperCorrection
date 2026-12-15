@@ -645,7 +645,7 @@ and `only_in_exam` is `[{submission_id, student_id, name}]`.
 
 ### `POST /exams/{exam_id}/moodle/chunks`
 Renders the annotated PDFs and splits them into ZIPs of at most 100 MB (10^8 bytes), in worksheet order. PDFs are made for rows in state `new`, `unchanged` or `override`.
-**200**: `{plan, parts: [{part, filename, size_bytes, count}], too_large: [{identifier, name, size_bytes}]}`; `too_large` PDFs fit in no ZIP. **409** a scan file is missing.
+**200**: `{plan, parts: [{part, filename, size_bytes, count}], too_large: [{identifier, name, size_bytes}]}`; `too_large` PDFs fit in no ZIP. **409** a scan file is missing. `size_bytes` of a part is exact: the annotated PDFs are rendered deterministically (no fresh PDF `/ID` per render) and stored in the ZIP uncompressed, so the part you download is that many bytes.
 
 ### `POST /exams/{exam_id}/moodle/feedback.zip`
 Query `part` (from 1). Optional extra field `plan` (from `/chunks`). **200**: that ZIP, for Moodle's *Upload multiple feedback files in a zip* (the assignment needs

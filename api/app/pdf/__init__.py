@@ -163,7 +163,7 @@ def annotate_pdf(data: bytes, page_comments: dict[int, list[QuestionComment]], m
                     markup,
                     scale_low=1.0,
                 )
-        return dst.tobytes(garbage=3, deflate=True)
+        return dst.tobytes(garbage=3, deflate=True, no_new_id=True)
 
 
 @dataclass(frozen=True)
@@ -280,7 +280,7 @@ def add_cover_page(
         page.insert_htmlbox(
             fitz.Rect(margin, margin, r.width - margin, r.height - margin), markup, scale_low=0.4
         )
-        return doc.tobytes(garbage=3, deflate=True)
+        return doc.tobytes(garbage=3, deflate=True, no_new_id=True)
 
 
 @dataclass(frozen=True)
