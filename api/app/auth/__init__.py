@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -7,6 +9,8 @@ from app.auth.identity import Identity, get_identity
 from app.db import get_db
 from app.models import Role, User
 from app.permissions import Permission, permissions_for
+
+log = logging.getLogger(__name__)
 
 
 def current_user(
@@ -21,7 +25,8 @@ def current_user(
     by_uid = who.provider == "ldap"
     try:
         entry = directory.find_uid(who.username) if by_uid else directory.find(who.email)
-    except DirectoryError:
+    except DirectoryError as e:
+        log.warning("user directory lookup failed: %s", e)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The user directory is unavailable")
     if entry is None or entry.role is None:
         if by_uid:
@@ -31,7 +36,8 @@ def current_user(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Your account is not enrolled in Paper Grader")
     try:
         user = sso.sync_user(db, entry, who.name[:255], uid_exists=lambda u: directory.find_uid(u) is not None)
-    except DirectoryError:
+    except DirectoryError as e:
+        log.warning("user directory lookup failed: %s", e)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The user directory is unavailable")
     except sso.EmailConflict:
         raise HTTPException(status.HTTP_409_CONFLICT, "Your email address is already used by another account. Ask an administrator.")

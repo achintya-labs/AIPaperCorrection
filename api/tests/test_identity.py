@@ -115,3 +115,21 @@ def test_logout_ends_the_tinyauth_session_and_passes_its_cookie_clearing_on(monk
 
     monkeypatch.setattr(identity.httpx, "post", boom)
     assert c.post("/auth/logout", headers={"cookie": "a=b"}).status_code == 503
+
+
+def test_csrf_guarded_tinyauth_is_retried_with_cookie_and_token(monkeypatch):
+    seen = []
+
+    def get(url, headers, timeout):
+        seen.append((url.rsplit("/", 1)[1], headers))
+        req = httpx.Request("GET", url)
+        if url.endswith("/context/app"):
+            return httpx.Response(200, json={"app": {"csrf": "tok"}}, headers=[("set-cookie", "csrf=sec; Path=/")], request=req)
+        if headers.get("x-csrf-token") == "tok" and "csrf=sec" in headers["Cookie"]:
+            return httpx.Response(200, json=OK, request=req)
+        return httpx.Response(403, json={"message": "Forbidden"}, request=req)
+
+    monkeypatch.setattr(identity.httpx, "get", get)
+    who = identity.get_identity(req({"cookie": "s=1"}))
+    assert who.email == "ann@x.io"
+    assert [n for n, _ in seen] == ["user", "app", "user"]

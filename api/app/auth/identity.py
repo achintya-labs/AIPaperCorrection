@@ -8,6 +8,7 @@ Each domain has its own Tinyauth instance (its own cookie), so the instance is p
 """
 
 import hashlib
+import logging
 import time
 from dataclasses import dataclass
 
@@ -15,6 +16,8 @@ import httpx
 from fastapi import HTTPException, Request, status
 
 from app.config import get_settings
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -41,12 +44,28 @@ def _instance_for(host: str) -> str:
     return s.tinyauth_url.rstrip("/")
 
 
+def _csrf_retry(base: str, cookie: str) -> httpx.Response:
+    """Newer Tinyauth (nightly after 5.2.0) refuses GET /api/context/user without its CSRF double-submit: the CSRF cookie plus an
+    `x-csrf-token` header. Both come from GET /api/context/app (cookie in Set-Cookie when the visitor has none yet, token in app.csrf)."""
+    app = httpx.get(f"{base}/api/context/app", headers={"Cookie": cookie}, timeout=5.0)
+    app.raise_for_status()
+    token = str(((app.json().get("app") or {}).get("csrf")) or "")
+    extra = "; ".join(f"{k}={v}" for k, v in app.cookies.items())
+    headers = {"Cookie": f"{cookie}; {extra}" if extra else cookie}
+    if token:
+        headers["x-csrf-token"] = token
+    return httpx.get(f"{base}/api/context/user", headers=headers, timeout=5.0)
+
+
 def _ask_tinyauth(base: str, cookie: str) -> Identity | None:
     try:
         r = httpx.get(f"{base}/api/context/user", headers={"Cookie": cookie}, timeout=5.0)
+        if r.status_code == 403:
+            r = _csrf_retry(base, cookie)
         r.raise_for_status()
         auth = r.json().get("auth") or {}
     except (httpx.HTTPError, ValueError) as e:
+        log.warning("sign-in service %s: asking who the visitor is failed: %r", base, e)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The sign-in service is unavailable") from e
     email = str(auth.get("email") or "").strip()
     if not auth.get("authenticated") or not email:
