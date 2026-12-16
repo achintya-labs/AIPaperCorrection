@@ -133,7 +133,8 @@ export default function Review({ id }: { id: number }) {
   if (error && !detail) return <div className="review-screen"><Alert tone="bad">{error}</Alert></div>;
   if (!detail) return <div className="review-screen"><p className="muted">Loading…</p></div>;
 
-  const editable = detail.status === "ready_for_review" || detail.status === "reviewed";
+  const locked = !!detail.locked; // the exam is locked for TAs: read-only
+  const editable = !locked && (detail.status === "ready_for_review" || detail.status === "reviewed");
   const current = detail.pages.find((p) => p.index === page);
   const pending = detail.grades.filter((g) => g.status === "pending").length;
   const effective = (g: Grade) => g.final_score ?? g.ai_score ?? 0;
@@ -340,7 +341,8 @@ export default function Review({ id }: { id: number }) {
       </div>
 
       {error && <Alert tone="bad">{error}</Alert>}
-      {!editable && <Alert tone="warn">This paper is {detail.status.replace(/_/g, " ")}{detail.error ? `: ${detail.error}` : ""}. It can't be reviewed right now.</Alert>}
+      {locked && <Alert tone="warn">This exam is locked. You can read this paper, but grading is closed.</Alert>}
+      {!locked && !editable && <Alert tone="warn">This paper is {detail.status.replace(/_/g, " ")}{detail.error ? `: ${detail.error}` : ""}. It can't be reviewed right now.</Alert>}
 
       <div className="review">
         <section className="viewer card" aria-label="Scanned pages">

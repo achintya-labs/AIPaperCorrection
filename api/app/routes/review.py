@@ -14,7 +14,7 @@ from app.auth import current_user, require_permission
 from app.permissions import Permission
 from app.db import get_db
 from app.grader.base import score_floor
-from app.models import Exam, Grade, GradeStatus, Page, Question, Submission, SubmissionStatus, User
+from app.models import Exam, Grade, GradeStatus, Page, Question, Role, Submission, SubmissionStatus, User
 from app.routes.exams import latest_rubric, visible_exams
 from app.routes.submissions import SubmissionOut, get_visible_submission, visible_submissions
 from app.storage import Storage, get_storage
@@ -59,6 +59,8 @@ class GradeOut(BaseModel):
 
 
 class SubmissionDetail(SubmissionOut):
+    # The exam is locked for the viewer (a TA): the paper can be read but not graded
+    locked: bool = False
     error: str | None
     pages: list[PageOut]
     grades: list[GradeOut]
@@ -96,8 +98,23 @@ def grade_out(g: Grade) -> GradeOut:
     )
 
 
+def _locked_for(db: Session, user: User, sub: Submission) -> bool:
+    """True when the paper's exam is locked and the viewer is not an admin."""
+    exam = db.get(Exam, sub.exam_id)
+    return bool(exam and exam.ta_locked and user.role != Role.admin)
+
+
+def _require_unlocked(db: Session, user: User, sub: Submission) -> None:
+    if _locked_for(db, user, sub):
+        raise HTTPException(403, "This exam is locked: TAs can view its papers but can't grade them")
+
+
 @router.get("/submissions/{submission_id}/detail", response_model=SubmissionDetail)
-def submission_detail(sub: Submission = Depends(get_visible_submission), db: Session = Depends(get_db)):
+def submission_detail(
+    sub: Submission = Depends(get_visible_submission),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     grades = db.scalars(
         select(Grade)
         .where(Grade.submission_id == sub.id)
@@ -110,6 +127,7 @@ def submission_detail(sub: Submission = Depends(get_visible_submission), db: Ses
     base["rubric_versions"] = sorted({g.question.rubric.version for g in grades})
     return SubmissionDetail(
         **base,
+        locked=_locked_for(db, user, sub),
         error=sub.error,
         pages=[PageOut.model_validate(p) for p in pages],
         grades=[grade_out(g) for g in grades],
@@ -157,6 +175,7 @@ def update_grade(
     sub = grade and db.scalar(visible_submissions(user).where(Submission.id == grade.submission_id))
     if not grade or not sub:
         raise HTTPException(404, "Grade not found")
+    _require_unlocked(db, user, sub)
     if sub.status not in REVIEWABLE:
         raise HTTPException(409, f"Submission is {sub.status.value}; it can't be reviewed yet")
     max_points = grade.question.max_points
@@ -213,6 +232,7 @@ def unapprove_grade(
     sub = grade and db.scalar(visible_submissions(user).where(Submission.id == grade.submission_id))
     if not grade or not sub:
         raise HTTPException(404, "Grade not found")
+    _require_unlocked(db, user, sub)
     if sub.status not in REVIEWABLE:
         raise HTTPException(409, f"Submission is {sub.status.value}; it can't be reviewed yet")
     result = db.execute(
@@ -250,6 +270,7 @@ def complete_review(
     db: Session = Depends(get_db),
 ):
     """Approve every grade still pending as Claude marked it, which completes the review."""
+    _require_unlocked(db, user, sub)
     if sub.status not in REVIEWABLE:
         raise HTTPException(409, f"Submission is {sub.status.value}; it can't be completed")
     grades = db.scalars(select(Grade).where(Grade.submission_id == sub.id)).all()

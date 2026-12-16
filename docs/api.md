@@ -126,9 +126,10 @@ instead of `CLAUDE_MODEL` for this exam's papers (applies to papers graded from 
 
 ### `PATCH /exams/{exam_id}`
 Needs `tab.advanced` (admin). Body is the same as create and **replaces `name` and `model_override`** (send `name` every time; omitting `model_override`
-sets it to `null`). `ta_locked` (bool) is the TA lockout: omit it to leave it unchanged. While `true`, TAs lose all access to the exam: its papers
-vanish from their queue and `/submissions` (404 on detail, grade edits, approve/reset, complete) and the exam from `GET /exams`. Admins are
-unaffected; papers, grades and the grading queue are kept, and `false` restores access. **200** → `ExamOut`. **404**.
+sets it to `null`). `ta_locked` (bool) is the TA lockout: omit it to leave it unchanged. While `true`, TAs can still view the exam, its
+papers and download them, but cannot grade: its papers vanish from their queue (`GET /submissions`, `scope=mine`), and grade edits, approve/reset and
+complete are refused with **403**. `GET /submissions/{id}/detail` returns `"locked": true` for them. Admins are unaffected; papers, grades and the
+grading queue are kept, and `false` restores grading. **200** → `ExamOut`. **404**.
 
 ### `POST /exams/{exam_id}/rubrics`
 Needs `rubric.edit` (admin). Creates a **new rubric version** (rubrics are never edited in place; version = previous + 1).
@@ -595,7 +596,7 @@ curl -s -b jar -o paper.pdf $API/submissions/7/export.pdf
 ```
 
 ### `GET /exams/{exam_id}/export.zip`
-Needs `papers.download` (admin, TA). A TA gets only the papers assigned to them (**404** for an exam with none, or a locked one). Downloads a ZIP archive (`application/zip`, `Content-Disposition: attachment; filename="exam-{id}-papers.zip"`)
+Needs `papers.download` (admin, TA). A TA gets only the papers assigned to them (**404** for an exam with none; a locked exam can still be downloaded). Downloads a ZIP archive (`application/zip`, `Content-Disposition: attachment; filename="exam-{id}-papers.zip"`)
 containing one PDF (`<student_id>.pdf`) per submission in the exam: graded papers annotated with the marks summary first
 page, papers not graded yet as the original scan (the same rule as `export.pdf`). **404** exam.
 

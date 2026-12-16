@@ -60,7 +60,7 @@ export default function ExamAdmin({ id, permissions = [] }: { id: number; permis
     if (!exam || lockBusy) return;
     if (locked && !(await confirmBox({
       title: `Lock “${exam.name}”?`,
-      message: "TAs will lose access to this exam and its papers will leave their queue until you unlock it.",
+      message: "Its papers will leave TAs' queues and they will no longer be able to edit or approve grades, though they can still view and download papers.",
       confirmLabel: "Lock exam",
     }))) return;
     setError(""); setLockBusy(true);
@@ -130,7 +130,7 @@ export default function ExamAdmin({ id, permissions = [] }: { id: number; permis
           <div className="card row between">
             <div className="grow" style={{ minWidth: 0 }}>
               <strong>Lock exam</strong>
-              <div className="small muted">Stops TAs from grading this exam. Its papers leave their queue, and they can no longer open, edit or approve grades or see the exam. Papers, grades and the grading queue are kept, and admins are unaffected. Unlock to give TAs access again.</div>
+              <div className="small muted">Stops TAs from grading this exam. Its papers leave their queue and they can no longer edit or approve grades, but they can still view the papers and download them. Papers, grades and the grading queue are kept, and admins are unaffected. Unlock to let TAs grade again.</div>
             </div>
             <label className="check" style={{ flex: "none" }}>
               <input type="checkbox" checked={!!exam.ta_locked} disabled={lockBusy} onChange={(e) => toggleLock(e.target.checked)} />

@@ -231,7 +231,7 @@ def test_rubric_pdf_is_generated_from_the_posted_json(client):
     assert client.post(f"/exams/{exam_id}/rubric.pdf", json=body).status_code == 403
 
 
-def test_ta_lockout_hides_exam_but_keeps_data(client):
+def test_ta_lock_removes_queue_and_grading_but_keeps_viewing(client):
     exam_id = make_exam(client)
     with TestSession() as s:
         ta = s.query(User).filter_by(email="ta@x.io").one()
@@ -244,18 +244,23 @@ def test_ta_lockout_hides_exam_but_keeps_data(client):
         sub_id = sub.id
     ta_client = TestClient(app)
     login(ta_client, "ta@x.io")
-    assert ta_client.get(f"/submissions/{sub_id}").status_code == 200
+    assert [x["id"] for x in ta_client.get("/submissions").json()] == [sub_id]
 
     r = client.patch(f"/exams/{exam_id}", json={"name": "Midterm", "ta_locked": True})
     assert r.status_code == 200 and r.json()["ta_locked"] is True
     # A later rename that omits the flag keeps the lock.
     assert client.patch(f"/exams/{exam_id}", json={"name": "Midterm 2"}).json()["ta_locked"] is True
 
-    assert ta_client.get(f"/submissions/{sub_id}").status_code == 404
-    assert ta_client.get(f"/submissions/{sub_id}/detail").status_code == 404
+    # Gone from the queue, but everything can still be viewed.
     assert ta_client.get("/submissions").json() == []
-    assert ta_client.get("/exams").json() == []
-    assert len(client.get("/submissions").json()) == 1  # admin and the data are untouched
+    assert [x["id"] for x in ta_client.get(f"/submissions?scope=exam&exam_id={exam_id}").json()] == [sub_id]
+    assert [e["id"] for e in ta_client.get("/exams").json()] == [exam_id]
+    assert ta_client.get(f"/submissions/{sub_id}").status_code == 200
+    assert ta_client.get(f"/submissions/{sub_id}/detail").json()["locked"] is True
+    assert client.get(f"/submissions/{sub_id}/detail").json()["locked"] is False
+    # Grading is closed.
+    assert ta_client.post(f"/submissions/{sub_id}/complete").status_code == 403
+    assert len(client.get("/submissions").json()) == 1  # admin untouched
 
     client.patch(f"/exams/{exam_id}", json={"name": "Midterm 2", "ta_locked": False})
-    assert ta_client.get(f"/submissions/{sub_id}").status_code == 200
+    assert [x["id"] for x in ta_client.get("/submissions").json()] == [sub_id]

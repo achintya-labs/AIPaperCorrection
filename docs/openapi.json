@@ -1929,6 +1929,11 @@
             "title": "Id",
             "type": "integer"
           },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
           "max_score": {
             "anyOf": [
               {

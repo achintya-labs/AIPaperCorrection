@@ -81,7 +81,7 @@ export interface Grade {
   regrade_error: string | null;
   regrade_rubric_version: number | null;
 }
-export interface SubmissionDetail extends Submission { error: string | null; pages: Page[]; grades: Grade[] }
+export interface SubmissionDetail extends Submission { locked?: boolean; error: string | null; pages: Page[]; grades: Grade[] }
 
 export interface ImportItem {
   student_external_id: string;

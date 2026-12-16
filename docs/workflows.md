@@ -502,7 +502,7 @@ What each role sees is one table, `api/app/permissions.py` (`GET /auth/me` retur
 inside an exam they are assigned to, a **read-only** Papers tab (marks, status, assigned TAs; no review links or edits, but PDF downloads of their own papers), the Rubric (display only) and the
 **Overview** tab (papers graded/reviewed, mean, standard deviation, histograms with a selectable bar width, CSV export). The exam tabs are Papers, Rubric, Upload, Overview, Advanced;
 each is a `tab.*` permission, hidden in the UI and refused by the API without it, and changing anything needs a separate permission (`papers.manage`, `rubric.edit`).
-An admin can **lock an exam** (Advanced tab, `ta_locked`): TAs then lose all access to it (papers leave their queue, review and downloads are refused, the exam leaves their list) while papers, grades and the grading queue stay untouched; unlocking restores access.
+An admin can **lock an exam** (Advanced tab, `ta_locked`): TAs then cannot grade it: its papers leave their queue and grade edits are refused (403), but they can still view the exam and its papers and download them. Papers, grades and the grading queue stay untouched; unlocking restores grading.
 
 Accounts live in LLDAP. The app's `users` table is only a cache that papers, grades and assignments point at.
 

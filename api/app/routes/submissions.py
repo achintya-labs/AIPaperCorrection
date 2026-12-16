@@ -80,7 +80,7 @@ def visible_submissions(user: User):
     """The single place TA scoping is enforced: admins see all, TAs only those they're assigned to."""
     q = select(Submission).options(selectinload(Submission.student), selectinload(Submission.tas))
     if user.role != Role.admin:
-        q = q.where(Submission.tas.any(User.id == user.id), Submission.exam_id.not_in(select(Exam.id).where(Exam.ta_locked.is_(True))))
+        q = q.where(Submission.tas.any(User.id == user.id))
     return q
 
 
@@ -163,6 +163,8 @@ def list_submissions(
         q = select(Submission).options(selectinload(Submission.student), selectinload(Submission.tas)).order_by(Submission.id)
     else:
         q = visible_submissions(user).order_by(Submission.id)
+        if user.role != Role.admin:  # a locked exam's papers leave a TA's queue (the Papers tab still lists them)
+            q = q.where(Submission.exam_id.not_in(select(Exam.id).where(Exam.ta_locked.is_(True))))
     if exam_id is not None:
         q = q.where(Submission.exam_id == exam_id)
     if status is not None:

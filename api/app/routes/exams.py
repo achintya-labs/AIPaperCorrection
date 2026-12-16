@@ -87,7 +87,7 @@ def visible_exams(user: User):
             .join(submission_tas, submission_tas.c.submission_id == Submission.id)
             .where(submission_tas.c.user_id == user.id)
         )
-        q = q.where(Exam.id.in_(assigned), Exam.ta_locked.is_(False))
+        q = q.where(Exam.id.in_(assigned))
     return q
 
 
