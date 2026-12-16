@@ -305,7 +305,10 @@ def test_export_exam_zip(env):
             assert "TOTAL MARKS OBTAINED" in doc[0].get_text()
             assert "Fake grader: half marks." in doc[1].get_text()
 
-    assert env.as_user("ta@x.io").get(f"/exams/{env.exam_id}/export.zip").status_code == 403
+    # A TA may download, but only the papers assigned to them (and nothing once the exam is locked).
+    ta_zip = env.as_user("ta@x.io").get(f"/exams/{env.exam_id}/export.zip")
+    assert ta_zip.status_code == 200
+    assert env.as_user("out@x.io").get(f"/exams/{env.exam_id}/export.zip").status_code == 404
     assert env.admin.get("/exams/999/export.zip").status_code == 404
 
 

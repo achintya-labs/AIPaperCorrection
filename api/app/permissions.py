@@ -27,6 +27,7 @@ class Permission(str, Enum):
     # Actions that are not a tab
     overview_export = "overview.export"  # download the overview statistics
     papers_manage = "papers.manage"  # grade, regrade, assign TAs, delete papers, edit students, export TSV/ZIP of papers
+    papers_download = "papers.download"  # download PDFs (ZIP) of papers; a TA only gets the papers assigned to them
     rubric_edit = "rubric.edit"  # write rubric versions, print the rubric PDF
 
 
@@ -41,6 +42,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.tab_rubric,
             Permission.tab_overview,
             Permission.overview_export,
+            Permission.papers_download,
         }
     ),
 }

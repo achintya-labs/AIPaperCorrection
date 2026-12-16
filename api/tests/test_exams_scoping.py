@@ -229,3 +229,33 @@ def test_rubric_pdf_is_generated_from_the_posted_json(client):
     client.post("/auth/logout")
     login(client, "ta@x.io")
     assert client.post(f"/exams/{exam_id}/rubric.pdf", json=body).status_code == 403
+
+
+def test_ta_lockout_hides_exam_but_keeps_data(client):
+    exam_id = make_exam(client)
+    with TestSession() as s:
+        ta = s.query(User).filter_by(email="ta@x.io").one()
+        st = Student(external_id="s1")
+        s.add(st)
+        s.flush()
+        sub = Submission(exam_id=exam_id, student_id=st.id, pdf_path="a.pdf", tas=[ta])
+        s.add(sub)
+        s.commit()
+        sub_id = sub.id
+    ta_client = TestClient(app)
+    login(ta_client, "ta@x.io")
+    assert ta_client.get(f"/submissions/{sub_id}").status_code == 200
+
+    r = client.patch(f"/exams/{exam_id}", json={"name": "Midterm", "ta_locked": True})
+    assert r.status_code == 200 and r.json()["ta_locked"] is True
+    # A later rename that omits the flag keeps the lock.
+    assert client.patch(f"/exams/{exam_id}", json={"name": "Midterm 2"}).json()["ta_locked"] is True
+
+    assert ta_client.get(f"/submissions/{sub_id}").status_code == 404
+    assert ta_client.get(f"/submissions/{sub_id}/detail").status_code == 404
+    assert ta_client.get("/submissions").json() == []
+    assert ta_client.get("/exams").json() == []
+    assert len(client.get("/submissions").json()) == 1  # admin and the data are untouched
+
+    client.patch(f"/exams/{exam_id}", json={"name": "Midterm 2", "ta_locked": False})
+    assert ta_client.get(f"/submissions/{sub_id}").status_code == 200

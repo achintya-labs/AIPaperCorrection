@@ -710,6 +710,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "ta_locked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ta Locked"
           }
         },
         "required": [
@@ -738,6 +749,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "ta_locked": {
+            "default": false,
+            "title": "Ta Locked",
+            "type": "boolean"
           }
         },
         "required": [

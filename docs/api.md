@@ -33,13 +33,13 @@ curl -s -b jar $API/auth/me
 | Role | Can |
 |---|---|
 | `admin` | everything |
-| `ta` | **read-only** view of each assigned exam: the Papers tab (marks, status, assigned TAs), the Rubric and the **Overview** (statistics, plots, export); and review the papers assigned to them. No grading, assignment, edits, deletion, imports, or downloads of papers. Sees exams, papers and the rubric **only for exams where a paper is assigned to them** |
+| `ta` | **read-only** view of each assigned exam: the Papers tab (marks, status, assigned TAs), the Rubric and the **Overview** (statistics, plots, export); and review the papers assigned to them. No grading, assignment, edits, deletion or imports; they can download the PDFs (ZIP) of their own papers. Sees exams, papers and the rubric **only for exams where a paper is assigned to them** |
 
 Roles are mapped to **permissions** in `api/app/permissions.py` (one table; a new role is one entry there). `GET /auth/me`
 returns the caller's `permissions`, which the web app uses to show pages and tabs, and each endpoint below that says
 "Needs `x`" refuses roles without that permission (403). Per-exam tabs are *view* permissions: `tab.papers`, `tab.rubric`,
 `tab.upload`, `tab.overview`, `tab.advanced`. Changing things is separate: `papers.manage` (grade, assign, delete, edit students,
-export papers) and `rubric.edit`. The rest are `exams.view`, `exams.create`, `exams.delete` and `overview.export`.
+export the grades TSV) and `rubric.edit`. The rest are `papers.download` (PDF ZIP of papers; admin, TA), `exams.view`, `exams.create`, `exams.delete` and `overview.export`.
 User management, `GET /grader/status` and `POST /grader/usage` stay admin-only whatever the table says.
 
 "any" in the tables below means any signed-in user. A TA asking for a submission or grade that is not theirs gets
@@ -118,15 +118,17 @@ Admin. **200** → `UserAdminOut[]` ordered by id: the LDAP directory (enrolled 
 ### `GET /exams`
 Any, **scoped**: admins get every exam; a TA gets only exams in which at least one paper is assigned to them (so their
 exam selector never lists exams they don't grade). The list follows assignment changes immediately.
-**200** → `ExamOut[]`: `{"id": 1, "name": "Midterm", "model_override": null}`.
+**200** → `ExamOut[]`: `{"id": 1, "name": "Midterm", "model_override": null, "ta_locked": false}`.
 
 ### `POST /exams`
 Needs `exams.create` (admin). Body `{"name": str, "model_override": str | null}`. **201** → `ExamOut`. `model_override` is a model id used
 instead of `CLAUDE_MODEL` for this exam's papers (applies to papers graded from then on).
 
 ### `PATCH /exams/{exam_id}`
-Needs `tab.advanced` (admin). Body is the same as create and **replaces both fields** (send `name` every time; omitting `model_override`
-sets it to `null`). **200** → `ExamOut`. **404**.
+Needs `tab.advanced` (admin). Body is the same as create and **replaces `name` and `model_override`** (send `name` every time; omitting `model_override`
+sets it to `null`). `ta_locked` (bool) is the TA lockout: omit it to leave it unchanged. While `true`, TAs lose all access to the exam: its papers
+vanish from their queue and `/submissions` (404 on detail, grade edits, approve/reset, complete) and the exam from `GET /exams`. Admins are
+unaffected; papers, grades and the grading queue are kept, and `false` restores access. **200** → `ExamOut`. **404**.
 
 ### `POST /exams/{exam_id}/rubrics`
 Needs `rubric.edit` (admin). Creates a **new rubric version** (rubrics are never edited in place; version = previous + 1).
@@ -593,7 +595,7 @@ curl -s -b jar -o paper.pdf $API/submissions/7/export.pdf
 ```
 
 ### `GET /exams/{exam_id}/export.zip`
-Needs `papers.manage` (admin). Downloads a ZIP archive (`application/zip`, `Content-Disposition: attachment; filename="exam-{id}-papers.zip"`)
+Needs `papers.download` (admin, TA). A TA gets only the papers assigned to them (**404** for an exam with none, or a locked one). Downloads a ZIP archive (`application/zip`, `Content-Disposition: attachment; filename="exam-{id}-papers.zip"`)
 containing one PDF (`<student_id>.pdf`) per submission in the exam: graded papers annotated with the marks summary first
 page, papers not graded yet as the original scan (the same rule as `export.pdf`). **404** exam.
 

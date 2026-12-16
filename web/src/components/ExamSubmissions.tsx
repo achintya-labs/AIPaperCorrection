@@ -11,8 +11,8 @@ import TaMultiSelect from "./TaMultiSelect";
 import SelectMenu from "./SelectMenu";
 
 /** canManage false = read-only view (a TA): marks, status and assigned TAs, but no grading, assignment, edits, deletion,
- * downloads or review links. The API refuses those calls to such roles as well. */
-export default function ExamSubmissions({ examId, canManage = false }: { examId: number; canManage?: boolean }) {
+ * review links (a TA with `canDownload` gets ZIP buttons for their own papers). The API refuses those calls to such roles as well. */
+export default function ExamSubmissions({ examId, canManage = false, canDownload = false }: { examId: number; canManage?: boolean; canDownload?: boolean }) {
   const [subs, setSubs] = useState<Submission[] | null>(null);
   const [tas, setTas] = useState<User[]>([]);
   const [error, setError] = useState("");
@@ -247,6 +247,34 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
     <div className="stack">
       <div className="row between">
         <h2 style={{ margin: 0 }}>Papers</h2>
+        {!canManage && canDownload && <div className="row">
+          <div ref={exportBoxRef} className="export-menu-wrap">
+            <button
+              ref={exportBtnRef}
+              type="button"
+              className="btn-icon-text"
+              aria-expanded={exportOpen}
+              aria-haspopup="menu"
+              onClick={() => setExportOpen((o) => !o)}
+            >
+              <DownloadIcon />
+              <span>Download</span>
+              <span className="small muted">{exportOpen ? "▲" : "▼"}</span>
+            </button>
+            {exportOpen && (
+              <div className="card menu export-menu" role="menu">
+                <a className="menu-option" role="menuitem" href={`/api/exams/${examId}/export.zip`}
+                  title="Your assigned papers, annotated where graded" onClick={closeExport}>
+                  Download my papers (ZIP)
+                </a>
+                <a className="menu-option" role="menuitem" href={`/api/exams/${examId}/export.zip?raw=true`}
+                  title="The original scans of your assigned papers" onClick={closeExport}>
+                  Original scans (ZIP)
+                </a>
+              </div>
+            )}
+          </div>
+        </div>}
         {canManage && <div className="row">
           <button type="button" className="primary" disabled={busy} onClick={queueWaiting} title="Grade every paper that is uploaded or failed">Grade all ungraded</button>
           <div ref={exportBoxRef} className="export-menu-wrap">
@@ -358,7 +386,7 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
               {canManage && <th style={{ width: 28 }}>
                 <input type="checkbox" aria-label="Select all shown papers" checked={allVisiblePicked}
                   onChange={(e) => setPicked((p) => { const n = new Set(p); visible.forEach((v) => e.target.checked ? n.add(v.id) : n.delete(v.id)); return n; })} />
-              </th>}<th>Student</th><th>Status</th><th title="Rubric version(s) the paper was evaluated on">Rubric</th><th>Marks</th><th>Min confidence</th><th>Overall</th><th>TAs</th>{canManage && <th></th>}</tr></thead>
+              </th>}<th>Student</th><th>Status</th><th title="Rubric version(s) the paper was evaluated on">Rubric</th><th>Marks</th><th>Min confidence</th><th>Overall</th><th>TAs</th>{(canManage || canDownload) && <th></th>}</tr></thead>
             <tbody>
               {visible.map((s) => (
                 <tr key={s.id}>
@@ -410,6 +438,14 @@ export default function ExamSubmissions({ examId, canManage = false }: { examId:
                       </div>
                     )}
                   </td>
+                  {!canManage && canDownload && <td>
+                    <div className="actions-row">
+                      <a className="btn icon-action" href={`/api/submissions/${s.id}/export.pdf`}
+                        aria-label={`Download PDF for ${s.student.external_id}`} title="Download PDF">
+                        <DownloadIcon />
+                      </a>
+                    </div>
+                  </td>}
                   {canManage && <td>
                     <div className="actions-row">
                       {["ready_for_review", "reviewed"].includes(s.status) && (

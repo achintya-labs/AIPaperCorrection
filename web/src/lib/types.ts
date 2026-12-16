@@ -7,7 +7,7 @@ export interface User { id: number; email: string; name: string; role: Role; per
 /** What /auth/me answers: the user, and whether this server lets people change their own password. */
 export interface Me extends User { password_change: boolean }
 export interface UserAdmin extends User { active: boolean; assigned_papers: number; reviewed_grades: number }
-export interface Exam { id: number; name: string; model_override: string | null }
+export interface Exam { id: number; name: string; model_override: string | null; ta_locked?: boolean }
 export interface Criterion { description: string; points: number }
 export interface Question {
   id?: number;

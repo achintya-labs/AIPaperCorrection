@@ -50,6 +50,8 @@ class RubricOut(BaseModel):
 class ExamIn(BaseModel):
     name: str
     model_override: str | None = None
+    # TA lockout. On PATCH, omitting it (null) leaves the current value alone.
+    ta_locked: bool | None = None
 
     @field_validator("name")
     @classmethod
@@ -62,6 +64,7 @@ class ExamIn(BaseModel):
 
 class ExamOut(ExamIn):
     id: int
+    ta_locked: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -84,7 +87,7 @@ def visible_exams(user: User):
             .join(submission_tas, submission_tas.c.submission_id == Submission.id)
             .where(submission_tas.c.user_id == user.id)
         )
-        q = q.where(Exam.id.in_(assigned))
+        q = q.where(Exam.id.in_(assigned), Exam.ta_locked.is_(False))
     return q
 
 
@@ -100,7 +103,7 @@ def latest_rubric(db: Session, exam_id: int) -> Rubric | None:
 
 @router.post("", response_model=ExamOut, status_code=201, dependencies=[Depends(require_permission(Permission.exams_create))])
 def create_exam(body: ExamIn, db: Session = Depends(get_db)):
-    exam = Exam(**body.model_dump())
+    exam = Exam(**body.model_dump(exclude={"ta_locked"}), ta_locked=bool(body.ta_locked))
     db.add(exam)
     db.commit()
     return exam
@@ -117,6 +120,8 @@ def update_exam(exam_id: int, body: ExamIn, db: Session = Depends(get_db)):
     if not exam:
         raise HTTPException(404, "Exam not found")
     for k, v in body.model_dump().items():
+        if k == "ta_locked" and v is None:
+            continue
         setattr(exam, k, v)
     db.commit()
     return exam

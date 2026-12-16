@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errMsg } from "../lib/api";
 import { deleteExamFlow } from "../lib/actions";
+import { confirmBox } from "../lib/dialog";
 import type { Exam } from "../lib/types";
 import { Alert } from "./ui";
 import ExamSubmissions from "./ExamSubmissions";
@@ -21,6 +22,7 @@ export default function ExamAdmin({ id, permissions = [] }: { id: number; permis
   const [saved, setSaved] = useState(false);
   const [name, setName] = useState("");
   const [nameSaved, setNameSaved] = useState(false);
+  const [lockBusy, setLockBusy] = useState(false);
 
   // Keep the chosen tab across reloads (and in the URL): #papers, #import, ...
   useEffect(() => {
@@ -52,6 +54,19 @@ export default function ExamAdmin({ id, permissions = [] }: { id: number; permis
       setExam(await api<Exam>(`/exams/${id}`, { method: "PATCH", json: { name: exam.name, model_override: model.trim() || null } }));
       setSaved(true);
     } catch (e) { setError(errMsg(e)); }
+  }
+
+  async function toggleLock(locked: boolean) {
+    if (!exam || lockBusy) return;
+    if (locked && !(await confirmBox({
+      title: `Lock “${exam.name}”?`,
+      message: "TAs will lose access to this exam and its papers will leave their queue until you unlock it.",
+      confirmLabel: "Lock exam",
+    }))) return;
+    setError(""); setLockBusy(true);
+    try {
+      setExam(await api<Exam>(`/exams/${id}`, { method: "PATCH", json: { name: exam.name, model_override: exam.model_override, ta_locked: locked } }));
+    } catch (e) { setError(errMsg(e)); } finally { setLockBusy(false); }
   }
 
   async function saveName() {
@@ -91,7 +106,7 @@ export default function ExamAdmin({ id, permissions = [] }: { id: number; permis
       </div>
       {tabReady && tab === "rubric" && <RubricEditor examId={id} canEdit={can(permissions, "rubric.edit")} />}
       {tabReady && tab === "import" && <ImportWizard examId={id} />}
-      {tabReady && tab === "papers" && <ExamSubmissions examId={id} canManage={can(permissions, "papers.manage")} />}
+      {tabReady && tab === "papers" && <ExamSubmissions examId={id} canManage={can(permissions, "papers.manage")} canDownload={can(permissions, "papers.download")} />}
       {tabReady && tab === "overview" && <ExamOverview examId={id} canExport={can(permissions, "overview.export")} />}
       {tabReady && !tab && <Alert tone="warn">Your role can't open any part of this exam.</Alert>}
       {tabReady && tab === "advanced" && (
@@ -111,6 +126,16 @@ export default function ExamAdmin({ id, permissions = [] }: { id: number; permis
             </div>
             <button onClick={saveModel} disabled={(exam.model_override ?? "") === model.trim()}>Save</button>
             {saved && <span className="small" style={{ color: "var(--ok)" }}>Saved. Applies to papers graded from now on.</span>}
+          </div>
+          <div className="card row between">
+            <div className="grow" style={{ minWidth: 0 }}>
+              <strong>Lock exam</strong>
+              <div className="small muted">Stops TAs from grading this exam. Its papers leave their queue, and they can no longer open, edit or approve grades or see the exam. Papers, grades and the grading queue are kept, and admins are unaffected. Unlock to give TAs access again.</div>
+            </div>
+            <label className="check" style={{ flex: "none" }}>
+              <input type="checkbox" checked={!!exam.ta_locked} disabled={lockBusy} onChange={(e) => toggleLock(e.target.checked)} />
+              <span>{lockBusy ? "Saving…" : exam.ta_locked ? "Locked" : "Open"}</span>
+            </label>
           </div>
           {mayDelete && <div className="card row between">
             <div>

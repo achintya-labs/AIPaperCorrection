@@ -15,7 +15,7 @@ from app.permissions import Permission
 from app.db import get_db
 from app.grader.base import score_floor
 from app.models import Exam, Grade, GradeStatus, Page, Question, Submission, SubmissionStatus, User
-from app.routes.exams import latest_rubric
+from app.routes.exams import latest_rubric, visible_exams
 from app.routes.submissions import SubmissionOut, get_visible_submission, visible_submissions
 from app.storage import Storage, get_storage
 
@@ -495,9 +495,10 @@ def export_submission_pdf(
     return _pdf_response(annotated, sub)
 
 
-@router.get("/exams/{exam_id}/export.zip", dependencies=[Depends(require_permission(Permission.papers_manage))])
+@router.get("/exams/{exam_id}/export.zip", dependencies=[Depends(require_permission(Permission.papers_download))])
 def export_exam_pdfs(
     exam_id: int,
+    user: User = Depends(current_user),
     ids: str | None = None,
     raw: bool = False,
     db: Session = Depends(get_db),
@@ -505,10 +506,10 @@ def export_exam_pdfs(
 ):
     """Every paper of the exam as PDFs in a ZIP: graded papers annotated, ungraded ones as the original scan. `ids` (comma-separated submission ids) limits it to those
     papers. `raw=true` exports the ORIGINAL scans of every paper (or of `ids`), graded or not."""
-    exam = db.get(Exam, exam_id)
+    exam = db.scalar(visible_exams(user).where(Exam.id == exam_id))
     if not exam:
         raise HTTPException(404, "Exam not found")
-    q = select(Submission).where(Submission.exam_id == exam_id)
+    q = visible_submissions(user).where(Submission.exam_id == exam_id)  # a TA gets only the papers assigned to them
     if ids is not None:
         try:
             wanted = {int(x) for x in ids.split(",") if x.strip()}

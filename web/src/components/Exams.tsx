@@ -50,7 +50,7 @@ export default function Exams({ permissions = [] }: { permissions?: string[] }) 
     }
   }
 
-  const visible = (exams ?? []).filter((x) => matchesQuery([x.name, x.model_override ?? "default"], q));
+  const visible = (exams ?? []).filter((x) => matchesQuery([x.name, x.model_override ?? "default", x.ta_locked ? "locked" : ""], q));
 
   return (
     <div className="stack">
@@ -96,7 +96,10 @@ export default function Exams({ permissions = [] }: { permissions?: string[] }) 
                       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
                     }}
                   >
-                    <td>{x.name}</td>
+                    <td>
+                      {x.name}
+                      {x.ta_locked && <span className="badge warn" style={{ marginLeft: ".5rem" }} title="Locked for TAs">locked</span>}
+                    </td>
                     <td className="mono small">{x.model_override ?? <span className="muted">default</span>}</td>
                     {mayDelete && <td>
                       <div className="actions-row">

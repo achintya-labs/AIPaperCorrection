@@ -80,7 +80,7 @@ def visible_submissions(user: User):
     """The single place TA scoping is enforced: admins see all, TAs only those they're assigned to."""
     q = select(Submission).options(selectinload(Submission.student), selectinload(Submission.tas))
     if user.role != Role.admin:
-        q = q.where(Submission.tas.any(User.id == user.id))
+        q = q.where(Submission.tas.any(User.id == user.id), Submission.exam_id.not_in(select(Exam.id).where(Exam.ta_locked.is_(True))))
     return q
 
 

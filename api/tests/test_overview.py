@@ -139,13 +139,12 @@ def test_ta_is_refused_everything_else_on_an_exam(client):
     assert ta.post(f"/exams/{exam_id}/queue").status_code == 403
     assert ta.post("/submissions/bulk/grade", json={"submission_ids": [1]}).status_code == 403
     assert ta.get(f"/exams/{exam_id}/export.tsv").status_code == 403
-    assert ta.get(f"/exams/{exam_id}/export.zip").status_code == 403
     assert ta.get("/students").status_code == 403
 
 
 def test_permissions_in_me_and_role_table(client):
     login(client, "ta@x.io")
-    assert client.get("/auth/me").json()["permissions"] == ["exams.view", "overview.export", "tab.overview", "tab.papers", "tab.rubric"]
+    assert client.get("/auth/me").json()["permissions"] == ["exams.view", "overview.export", "papers.download", "tab.overview", "tab.papers", "tab.rubric"]
     login(client, "admin@x.io")
     assert set(client.get("/auth/me").json()["permissions"]) == {p.value for p in Permission}
     assert permissions_for(Role.ta) < permissions_for(Role.admin)

@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     Column,
     Table,
     DateTime,
@@ -13,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false as sa_false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -64,6 +66,8 @@ class Exam(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255))
     model_override: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Lockout: TAs lose all access to this exam's papers (queue, review, grading). Queue and grades are kept; admins unaffected.
+    ta_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     rubrics: Mapped[list["Rubric"]] = relationship(back_populates="exam")
 
