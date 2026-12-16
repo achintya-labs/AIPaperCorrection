@@ -3,7 +3,7 @@
 #
 # Layer order matters for build time: what changes rarely comes first and the runner code (api/app) comes LAST, so editing the
 # app never re-downloads the CLI. The CLI is Anthropic's native single-file binary (no Node.js needed in this image).
-FROM docker.io/library/python:3.12-slim
+FROM docker.io/library/python:3.15-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
