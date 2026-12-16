@@ -71,7 +71,6 @@ touch that area · **Low** = only if the need appears. **Effort:** S under an ho
 | Today | Suggestion | Why | Effort | Priority |
 |---|---|---|---|---|
 | `requirements.txt` with `fastapi==0.115.*` style ranges and `pip install` | **uv** (`uv lock`, `uv sync`) or **pip-tools** | Reproducible, hash-pinned builds and much faster image builds. (`web/` already has `package-lock.json`) | S | Medium |
-| `claude` image is ~1.5 GB (Debian `nodejs`/`npm` packages) | Base it on the official **`node`** image and add Python, or install Node via a slimmer route | Smaller, faster to pull and rebuild | S | Low |
 | TLS is left to "a reverse proxy" | **Caddy** (automatic HTTPS) or **Traefik** in the compose file | Forwards `Host`/`X-Forwarded-Proto` correctly, which the web service's CSRF check depends on | M | Medium |
 | One shared env block for `api` and `worker` | Split `x-app-env` so the worker doesn't receive the LDAP bind password | Least privilege (see [architecture.md](architecture.md#components)) | S | Low |
 | Settings like `MAX_UPLOAD_MB`, `RENDER_DPI`, `GRADER_MAX_ATTEMPTS` not wired through compose | Add them to `x-app-env` | Make documented knobs actually settable (see [how-it-runs.md](how-it-runs.md#configuration-reference)) | S | Medium |

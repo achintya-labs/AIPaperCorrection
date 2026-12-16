@@ -1,7 +1,7 @@
 FROM docker.io/library/node:22-slim AS build
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . .
 ENV ASTRO_TELEMETRY_DISABLED=1
 RUN npm run build

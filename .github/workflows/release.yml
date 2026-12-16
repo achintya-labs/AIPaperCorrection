@@ -49,6 +49,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lower-case repository name
+        id: names
+        run: echo "repo=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Resolve the newest Claude Code version
+        id: cli
+        run: |
+          v=$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)
+          case "$v" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "unexpected Claude Code version: $v" >&2; exit 1 ;; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Work out tags and labels
         id: meta
         uses: docker/metadata-action@v5
@@ -71,12 +80,15 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # Layer cache between releases: dependency layers (pip, npm ci, the Caddy+Coraza build) are reused unless their inputs change.
-          cache-from: type=gha,scope=release-${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=release-${{ matrix.image }}
-          # CLI_REV is used only by the claude image: it forces a fresh install of the (unpinned) Claude Code CLI on every release.
+          # It lives in the registry, not in the GitHub Actions cache: that one is scoped to the ref that wrote it, and every release is a new
+          # tag, so each release used to start from an empty cache. A registry cache is the same for every tag.
+          cache-from: type=registry,ref=ghcr.io/${{ steps.names.outputs.repo }}/cache:${{ matrix.image }}
+          cache-to: type=registry,ref=ghcr.io/${{ steps.names.outputs.repo }}/cache:${{ matrix.image }},mode=max,image-manifest=true,oci-mediatypes=true
+          # CLAUDE_VERSION is used only by the claude image: the newest Claude Code release, resolved above. While it has not changed
+          # the CLI layer is reused (the same digest, so users download nothing for it); a new CLI version rebuilds just that layer.
           # APP_VERSION is used only by the web image: the release tag shown in the app's footer.
           build-args: |
-            CLI_REV=${{ github.run_id }}
+            CLAUDE_VERSION=${{ steps.cli.outputs.version }}
             APP_VERSION=${{ github.ref_name }}
 
   bundle:

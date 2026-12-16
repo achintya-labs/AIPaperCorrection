@@ -117,15 +117,17 @@ and pushes `linux/amd64` images to GitHub Container Registry (**amd64 only**: th
 |---|---|---|
 | `ghcr.io/<owner>/<repo>/api` | `api/Dockerfile` | Also run as the **worker** (same image, different command) |
 | `ghcr.io/<owner>/<repo>/web` | `web/Dockerfile` | Hostnames are configured at runtime (`ALLOWED_HOSTS`), nothing is baked in |
-| `ghcr.io/<owner>/<repo>/claude` | `claude/Dockerfile` | Contains the Claude Code CLI, installed unpinned |
+| `ghcr.io/<owner>/<repo>/claude` | `claude/Dockerfile` | Contains the native Claude Code binary (the newest release at build time) |
 | `ghcr.io/<owner>/<repo>/gateway` | `gateway/Dockerfile` | Caddy with the Coraza WAF module and the Caddyfile (sso front door) |
 
 **Why a release takes the time it does.** The four images build in parallel and the slowest one sets the total. Each is built for `linux/amd64` only.
 Building `arm64` as well ran under QEMU emulation on an x86 runner, which made compiling Caddy with the Coraza WAF module take ~20 minutes
 (a release went from ~8 to ~22 minutes when the gateway was added), so it was dropped; `gateway/Dockerfile` still cross-compiles
 (`--platform=$BUILDPLATFORM` plus `GOOS/GOARCH`), so adding `linux/arm64` back to `platforms:` in `release.yml` (and a `docker/setup-qemu-action` step for the other images)
-costs little for the gateway. Every image uses a GitHub Actions layer cache between releases, and the `claude` image installs the unpinned Claude Code CLI as its last layer with a
-`CLI_REV` build argument (the run id) so the CLI is refreshed on every release while the apt and pip layers stay cached.
+costs little for the gateway. Every image uses a **registry** layer cache (`ghcr.io/<owner>/<repo>/cache:<image>`) between releases; the GitHub Actions cache is scoped to the ref that wrote it, so a new
+tag never saw the previous release's layers. The `claude` image installs Anthropic's native Claude Code binary (no Node.js) with a `CLAUDE_VERSION` build argument that the
+workflow sets to the newest release: a release whose CLI did not change reuses that layer (same digest, nothing new to pull), and a new CLI version rebuilds only it.
+The runner code (`api/app`) is the last layer, so code edits never re-download the CLI.
 
 Publishing happens **only when you push a tag that starts with `v`**. Nothing is published from branches or pull requests.
 
