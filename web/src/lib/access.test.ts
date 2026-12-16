@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pageAllowed, pickTab, visibleTabs } from "./access.ts";
+import { ownsPaper, pageAllowed, pickTab, visibleTabs } from "./access.ts";
 
 const TA = ["exams.view", "tab.overview", "overview.export"];
 const ADMIN = ["exams.view", "tab.papers", "tab.rubric", "tab.upload", "tab.overview", "tab.advanced"];
@@ -32,4 +32,11 @@ test("pages: TAs get the exams section but not the rest of /admin", () => {
   assert.equal(pageAllowed("/admin/exams/7/moodle", ta), false);
   assert.equal(pageAllowed("/admin/exams/7/moodle", { role: "admin", permissions: ADMIN }), false);
   assert.equal(pageAllowed("/admin/exams/7/moodle", { role: "admin", permissions: [...ADMIN, "papers.manage"] }), true);
+});
+
+test("a TA's download icon is for their own papers only", () => {
+  assert.equal(ownsPaper([3, 7], 7), true);
+  assert.equal(ownsPaper([3, 7], 4), false);
+  assert.equal(ownsPaper([], 4), false);
+  assert.equal(ownsPaper([3], undefined), false);
 });

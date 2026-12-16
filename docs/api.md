@@ -33,7 +33,7 @@ curl -s -b jar $API/auth/me
 | Role | Can |
 |---|---|
 | `admin` | everything |
-| `ta` | **read-only** view of each assigned exam: the Papers tab (marks, status, assigned TAs), the Rubric and the **Overview** (statistics, plots, export); and review the papers assigned to them. No grading, assignment, edits, deletion or imports; they can download the PDFs (ZIP) of their own papers. Sees exams, papers and the rubric **only for exams where a paper is assigned to them** |
+| `ta` | **read-only** view of each assigned exam: the Papers tab (marks, status, assigned TAs), the Rubric and the **Overview** (statistics, plots, export); and review the papers assigned to them. No grading, assignment, edits, deletion or imports; they can download the PDFs (ZIP) of their own papers; the Papers tab shows the per-paper download icon only on papers assigned to them. Sees exams, papers and the rubric **only for exams where a paper is assigned to them** |
 
 Roles are mapped to **permissions** in `api/app/permissions.py` (one table; a new role is one entry there). `GET /auth/me`
 returns the caller's `permissions`, which the web app uses to show pages and tabs, and each endpoint below that says

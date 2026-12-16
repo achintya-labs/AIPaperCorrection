@@ -26,6 +26,10 @@ export function pickTab(hash: string, permissions: readonly Permission[] | undef
   return (tabs.find((t) => t.key === hash.replace(/^#/, "")) ?? tabs[0])?.key ?? null;
 }
 
+/** A TA's per-paper download icon is shown only on papers assigned to them (the API refuses the rest with 404). */
+export const ownsPaper = (taIds: readonly number[], userId: number | undefined): boolean =>
+  userId !== undefined && taIds.includes(userId);
+
 /** Page access, checked by the middleware. /admin/exams is the Exams section; the rest of /admin (people) is admins only. */
 export function pageAllowed(path: string, user: { role: string; permissions?: readonly Permission[] }): boolean {
   if (/^\/admin\/exams\/\d+\/moodle\/?$/.test(path)) return can(user.permissions, "papers.manage");

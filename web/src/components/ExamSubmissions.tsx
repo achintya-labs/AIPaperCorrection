@@ -5,6 +5,7 @@ import { deletePaperFlow } from "../lib/actions";
 import { confirmBox, formBox } from "../lib/dialog";
 import { Alert, ConfidenceBadge, DownloadIcon, EditIcon, Person, PlayIcon, RegradeIcon, ReviewIcon, RubricBadge, StatusBadge, TrashIcon, fmt } from "./ui";
 import { matchesQuery } from "../lib/search";
+import { ownsPaper } from "../lib/access";
 import { useDismiss } from "../lib/uiHelpers";
 import SearchBox, { NoMatches } from "./SearchBox";
 import TaMultiSelect from "./TaMultiSelect";
@@ -12,7 +13,7 @@ import SelectMenu from "./SelectMenu";
 
 /** canManage false = read-only view (a TA): marks, status and assigned TAs, but no grading, assignment, edits, deletion,
  * review links (a TA with `canDownload` gets ZIP buttons for their own papers). The API refuses those calls to such roles as well. */
-export default function ExamSubmissions({ examId, canManage = false, canDownload = false }: { examId: number; canManage?: boolean; canDownload?: boolean }) {
+export default function ExamSubmissions({ examId, canManage = false, canDownload = false, userId }: { examId: number; canManage?: boolean; canDownload?: boolean; userId?: number }) {
   const [subs, setSubs] = useState<Submission[] | null>(null);
   const [tas, setTas] = useState<User[]>([]);
   const [error, setError] = useState("");
@@ -440,10 +441,12 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
                   </td>
                   {!canManage && canDownload && <td>
                     <div className="actions-row">
-                      <a className="btn icon-action" href={`/api/submissions/${s.id}/export.pdf`}
-                        aria-label={`Download PDF for ${s.student.external_id}`} title="Download PDF">
-                        <DownloadIcon />
-                      </a>
+                      {ownsPaper(s.ta_ids, userId) && ( // only the TA's own papers; the API refuses the rest
+                        <a className="btn icon-action" href={`/api/submissions/${s.id}/export.pdf`}
+                          aria-label={`Download PDF for ${s.student.external_id}`} title="Download PDF">
+                          <DownloadIcon />
+                        </a>
+                      )}
                     </div>
                   </td>}
                   {canManage && <td>

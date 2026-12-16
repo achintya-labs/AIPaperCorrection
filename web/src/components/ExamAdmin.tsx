@@ -11,7 +11,7 @@ import RubricEditor from "./RubricEditor";
 import ExamOverview from "./ExamOverview";
 import { can, pickTab as chooseTab, visibleTabs, type ExamTab } from "../lib/access";
 
-export default function ExamAdmin({ id, permissions = [] }: { id: number; permissions?: string[] }) {
+export default function ExamAdmin({ id, permissions = [], userId }: { id: number; permissions?: string[]; userId?: number }) {
   const TABS = visibleTabs(permissions); // only the tabs this person's role allows; the API refuses the rest as well
   const mayDelete = can(permissions, "exams.delete");
   const [exam, setExam] = useState<Exam | null>(null);
@@ -106,7 +106,7 @@ export default function ExamAdmin({ id, permissions = [] }: { id: number; permis
       </div>
       {tabReady && tab === "rubric" && <RubricEditor examId={id} canEdit={can(permissions, "rubric.edit")} />}
       {tabReady && tab === "import" && <ImportWizard examId={id} />}
-      {tabReady && tab === "papers" && <ExamSubmissions examId={id} canManage={can(permissions, "papers.manage")} canDownload={can(permissions, "papers.download")} />}
+      {tabReady && tab === "papers" && <ExamSubmissions examId={id} canManage={can(permissions, "papers.manage")} canDownload={can(permissions, "papers.download")} userId={userId} />}
       {tabReady && tab === "overview" && <ExamOverview examId={id} canExport={can(permissions, "overview.export")} />}
       {tabReady && !tab && <Alert tone="warn">Your role can't open any part of this exam.</Alert>}
       {tabReady && tab === "advanced" && (
