@@ -63,7 +63,7 @@ make_env() {
 
 # Bring an .env from an earlier version up to date (idempotent; it only ever removes settings that nothing reads any more).
 #  - An install that used the app's own password login (AUTH_MODE=local, or from before single sign-on existed) has no user directory
-#    yet: it gets the gateway's settings, and a reminder (.migrate-pending) to run ./run.sh migrate, which is never automatic.
+#    yet: it gets the gateway's settings, and a reminder (.migrate-pending) to run ./run.sh migrate-passwords, which is never automatic.
 #  - AUTH_MODE, COMPOSE_PROFILES, JWT_*, COOKIE_SECURE, BOOTSTRAP_ADMIN_PASSWORD and PUBLIC_BASE_URL went away with the old login.
 #  - A release bundle's images are named by its compose file (the version is locked to this run.sh): a hand-set tag would break that.
 upgrade_env() {
@@ -76,7 +76,7 @@ upgrade_env() {
     d=${DOMAIN_ARG:-$(env_get DOMAIN)}; d=${d:-lan.internal}
     p=${HTTPS_PORT_ARG:-5904}
     ensure_sso_env "$d" "$p"
-    hint "Your people are not in the new user directory yet: run ./run.sh migrate (after ./run.sh up) to copy them (without passwords)"
+    hint "Your people are not in the new user directory yet: run ./run.sh migrate-passwords (after ./run.sh up) to copy them (without passwords)"
     [ "$NEW_LLDAP_ADMIN" = 0 ] || { info "LDAP admin: user ${BD}admin${R}, password ${BD}$(env_get LLDAP_ADMIN_PASSWORD)${R}"; note "also in .env as LLDAP_ADMIN_PASSWORD"; }
   elif [ -n "$DOMAIN_ARG$HTTPS_PORT_ARG" ]; then
     ensure_sso_env "${DOMAIN_ARG:-$(env_get DOMAIN)}" "${HTTPS_PORT_ARG:-$(env_get HTTPS_PORT)}"

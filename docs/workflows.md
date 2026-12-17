@@ -528,14 +528,14 @@ flowchart TD
 
 ## 11. Moving users from an older install (manual)
 
-Installs that used the app's own password login have their own users. Nothing is migrated automatically; you run `./run.sh migrate` when ready.
+Installs that used the app's own password login have their own users. Nothing is migrated automatically; you run `./run.sh migrate-passwords` when ready.
 
 ```mermaid
 flowchart TD
     U["./run.sh up on an old .env<br/>(AUTH_MODE=local)"] --> M["Generate gateway secrets, retire the old containers,<br/>start the gateway, leave .migrate-pending<br/>(users untouched)"]
     M --> Q{"Ready to move the users?"}
     Q -- "later / never" --> N["Only the built-in LLDAP admin can sign in<br/>(it becomes an app admin)"]
-    Q -- "yes" --> R["./run.sh migrate"]
+    Q -- "yes" --> R["./run.sh migrate-passwords"]
     R --> R1["export: the api image prints active users as JSON lines<br/>run.sh writes ldap-bootstrap/users.jsonl on the host"]
     R1 --> R2["start the database and LLDAP, upgrade the schema"]
     R2 --> R3["lldap-import (one-shot) creates each user<br/>in papergrader_admins or papergrader_tas, no password"]

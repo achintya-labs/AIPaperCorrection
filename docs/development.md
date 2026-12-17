@@ -104,7 +104,7 @@ Not covered by CI: the gateway itself (Caddy/Coraza rules, Tinyauth, LLDAP, the 
 ### Compose profiles
 
 The gateway services (`caddy`, `tinyauth`, `lldap`) always run. Only the one-shots sit behind profiles: `setup` (`lldap-db-init` and `lldap-bootstrap`, run with `--rm` by
-`./run.sh up` *before* the long-running services) and `migrate` (`lldap-import`, run only by `./run.sh migrate`). Long-running services must never `depends_on` a one-shot: Podman records that as
+`./run.sh up` *before* the long-running services) and `migrate` (`lldap-import`, run only by `./run.sh migrate-passwords`). Long-running services must never `depends_on` a one-shot: Podman records that as
 `--requires`, and after a reboot it then refuses to restart the service (`dependencies … are not running: container state improper`). A plain `podman-compose` call is
 not supported: it skips the project name and the generated `docker-compose.domains.yml`.
 

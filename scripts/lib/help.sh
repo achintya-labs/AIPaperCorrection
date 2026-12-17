@@ -34,34 +34,35 @@ hp() { printf '%s\n' "$1" | fold -s -w $(( $(help_width) - 4 )) | sed 's/^/  /;s
 
 hx() { printf '  %s$%s %s\n' "$DM" "$R" "$1"; }
 
-# Lines without a bar are group headings; the others are name|args|description, in the order shown. Keep in step with the command list below.
+# Lines without a ^ are group headings; the others are name^args^description (the separator is ^ because the args may contain |), in the order shown. Keep in step with the command list below.
 help_commands() {
   cat <<'LIST'
 Run
-up|[options]|Start or recreate everything. The first run creates .env with fresh random secrets.
-down||Stop and remove the containers. Your data is kept.
-restart||Down, then up.
-status||Show the containers.
-logs|[service]|Follow the logs: api, worker, web, claude, gateway, sso, directory or database.
+up^[options]^Start or recreate everything. The first run creates .env with fresh random secrets.
+down^^Stop and remove the containers. Your data is kept.
+restart^^Down, then up.
+status^^Show the containers.
+logs^[service]^Follow the logs: api, worker, web, claude, gateway, sso, directory or database.
 Maintain
-update|[--check] [VERSION]|Install the newest release (or the given one) and restart. --check only says whether a newer one exists.
-backup|[--db-only|--files-only] [DIR]|Back up the database and the uploaded scans into backups/<time>/. The stack must be running.
-migrate-volumes||One-time: copy the data out of the old podman volumes into ./data, check it, then delete the volumes.
-self-destruct||Permanently delete the grader from this machine: containers, data (./data and any old volumes), images and its files. Asks you to type a sentence.
-domains|[subcommand]|Serve the app on more, unrelated domains: list, add D, remove D or set A,B (D may end in :port).
-caddy|FILE|Put a new Caddyfile into the running gateway and reload it (--show prints the live one, --revert undoes).
-compose|ARGS...|Run podman-compose for this project (exec, ps, build ...).
-migrate||Only for installs that used the old password login: copy their users into the new user directory.
+update^[--check] [VERSION]^Install the newest release (or the given one) and restart. --check only says whether a newer one exists.
+backup^[--db-only|--files-only] [DIR]^Back up the database and the uploaded scans into backups/<time>/. The stack must be running.
+restore^[--db-only|--files-only] BACKUP_DIR^Put a backup back (replaces the database and/or the uploaded scans). Asks for a yes; saves what is there first.
+migrate-volumes^^One-time: copy the data out of the old podman volumes into ./data, check it, then delete the volumes.
+self-destruct^^Permanently delete the grader from this machine: containers, data (./data and any old volumes), images and its files. Asks you to type a sentence.
+domains^[subcommand]^Serve the app on more, unrelated domains: list, add D, remove D or set A,B (D may end in :port).
+caddy^FILE^Put a new Caddyfile into the running gateway and reload it (--show prints the live one, --revert undoes).
+compose^ARGS...^Run podman-compose for this project (exec, ps, build ...).
+migrate-passwords^^Only for installs that used the old password login: copy their users into the new user directory.
 Claude
-claude-token||Sign in once and print a token to put in .env as CLAUDE_CODE_OAUTH_TOKEN (or set ANTHROPIC_API_KEY).
-claude-status||Show whether Claude is signed in (with what .env provides).
-claude-login||Gone: use claude-token.
-claude-logout||Gone: delete the token or key from .env.
+claude-token^^Sign in once and print a token to put in .env as CLAUDE_CODE_OAUTH_TOKEN (or set ANTHROPIC_API_KEY).
+claude-status^^Show whether Claude is signed in (with what .env provides).
+claude-login^^Gone: use claude-token.
+claude-logout^^Gone: delete the token or key from .env.
 Developers, in a git checkout only
-dev|subcommand|Set up, test, lint or rebuild: setup, test, test-api, test-web, test-pg, test-claude, lint, rebuild.
+dev^subcommand^Set up, test, lint or rebuild: setup, test, test-api, test-web, test-pg, test-claude, lint, rebuild.
 Other
-version||Print the version.
-help|[command]|This screen, or the details of one command.
+version^^Print the version.
+help^[command]^This screen, or the details of one command.
 LIST
 }
 
@@ -93,9 +94,12 @@ show_help() {
       backup) _u="backup [--db-only | --files-only] [DIR]"
               _d="Writes DIR (default backups/<time>/, private) with db.sql.gz (pg_dumpall: exams, grades, review history and the LLDAP users) and storage.tar.gz (the uploaded scans in data/storage), checks both, and leaves nothing behind if one fails. --db-only or --files-only does just that part. The stack must be running for the database. .env and gateway/tls are NOT included: copy them too."
               _x="backup --db-only" ;;
+      restore) _u="restore [--db-only | --files-only] [--no-safety-copy] BACKUP_DIR"
+              _d="Restores a folder made by backup: db.sql.gz into a new, empty database (the users, exams and grades) and/or storage.tar.gz into data/storage. Both archives are checked first, you must type yes in a terminal, what is there now is saved to backups/before-restore-<time>/ (unless --no-safety-copy), then the stack is stopped, the data replaced, and the stack left down: ./run.sh up starts it. Keep .env as it was (LLDAP_KEY_SEED must match the backup's)."
+              _x="restore backups/20261218-031307" ;;
       migrate-volumes) _u="migrate-volumes"
               _d="One-time, by hand, for installs that still keep their data in podman volumes (papergrader_dbdata, _storage, _caddy_data). Stops the stack, copies each volume into ./data, proves the copy is identical, and only then, after you type yes a second time, deletes those volumes together with papergrader_claude-home and papergrader_caddy_config. The stack is not started again; run ./run.sh up afterwards." ;;
-      migrate) _u="migrate"; _d="Only for installs that used the old password login. Copies their users (no passwords) into the new user directory; they keep their papers and grades." ;;
+      migrate-passwords) _u="migrate-passwords"; _d="Only for installs that used the old password login. Copies their users (no passwords) into the new user directory; they keep their papers and grades." ;;
       claude-token|claude-status) _u="$topic"
               _d="Claude signs in with CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY in .env (nothing is stored in a volume). claude-token walks you through the sign-in once and prints the token to put in .env, then run ./run.sh restart. claude-status shows whether Claude is signed in with what .env provides." ;;
       claude-login|claude-logout) _u="$topic"
@@ -117,7 +121,7 @@ show_help() {
   banner
   hp "Install, run and update Paper Grader (podman + podman-compose)."
   hh "USAGE"; printf '  %s./run.sh%s [options] [command]   %s(no command means up)%s\n' "$CY" "$R" "$DM" "$R"
-  help_commands | while IFS='|' read -r a b c; do
+  help_commands | while IFS='^' read -r a b c; do
     if [ -z "$b$c" ]; then hh "$(printf '%s' "$a" | tr '[:lower:]' '[:upper:]')"; else hrow "$a" "$b" "$c"; fi
   done
   hh "FIRST-RUN OPTIONS"

@@ -32,15 +32,16 @@ ranges (it prints the one-line fix if not), uses `podman-compose` if you already
 | `./run.sh self-destruct` | **permanently** remove the grader from the machine, after you type a confirmation sentence. See [Self-destruct](#self-destruct) |
 | `./run.sh claude-token`, `claude-status` | the [Claude login](#claude-login) (`claude-login` and `claude-logout` were removed) |
 | `./run.sh backup [--db-only\|--files-only] [DIR]` | back up the database and the uploaded scans to `backups/<time>/` ([Backups](#backups)) |
+| `./run.sh restore [--db-only\|--files-only] BACKUP_DIR` | put a backup back, replacing the database and/or the scans ([Backups](#backups)) |
 | `./run.sh migrate-volumes` | one-time, manual: [move an install's data out of podman volumes](#moving-from-podman-volumes-to-data) |
 | `./run.sh domains [list\|add D\|remove D\|set A,B]` | [more domains](#single-sign-on) |
-| `./run.sh migrate` | **manual only** (never part of `up`): for an install that used the old password login, copy its people into LLDAP |
+| `./run.sh migrate-passwords` | **manual only** (never part of `up`): for an install that used the old password login, copy its people into LLDAP |
 | `./run.sh caddy FILE` | change the live gateway's Caddyfile (below) |
 | `./run.sh compose ARGS...` | any `podman-compose` command for this project, e.g. `./run.sh compose exec -T database psql -U grader grader` |
 | `./run.sh version` | the release this `run.sh` belongs to (`dev` in a git checkout) |
 | `./run.sh dev setup\|test\|test-api\|test-web\|test-pg\|test-claude\|lint\|rebuild` | developers, in a git checkout only |
 
-The old names still answer: `pull` / `pullup` (now `update`), `login` (now `claude-token`), `export-users` (part of `migrate`), `env` (use `status`),
+The old names still answer: `pull` / `pullup` (now `update`), `login` (now `claude-token`), `export-users` (part of `migrate-passwords`), `migrate` (renamed `migrate-passwords`), `env` (use `status`),
 `--extra-domains` (now `domains`), `--auth-mode` and `--host` (gone with the password login) print what replaced them and stop.
 
 The first run writes `.env` (mode 600) with fresh `CLAUDE_RUNNER_TOKEN`, `DB_PASSWORD`, the LLDAP and Tinyauth secrets and a random LDAP admin
@@ -130,7 +131,7 @@ browser -> gateway (Caddy + Coraza WAF + OWASP CRS) -> tinyauth (login: LDAP use
   one that decides identity. `web` and `api` publish no port.
 - **Moving an install that used the old password login:** the app's own login (`AUTH_MODE=local`) no longer exists. `./run.sh up` brings such an
   `.env` up to date (generates the gateway secrets, starts the gateway) and **does not touch your users**; it also leaves a reminder (`.migrate-pending`,
-  shown by `up` and `status`). When you want them in LDAP, run **`./run.sh migrate`** yourself: it starts the directory, upgrades the database schema, exports
+  shown by `up` and `status`). When you want them in LDAP, run **`./run.sh migrate-passwords`** yourself: it starts the directory, upgrades the database schema, exports
   the active users (`ldap-bootstrap/users.jsonl`) and imports them into LLDAP, each in the group matching their old role. It is never run by `up`, and it is
   safe to run again. Everyone keeps their papers and grades (rows keep their ids; on first sign-in they are matched by email). **Passwords cannot be
   carried over** (LDAP can't import the stored hashes): people sign in with Google (set `OAUTH_WHITELIST` and the Google keys) or an admin sets their password in
@@ -178,7 +179,7 @@ Rows marked *not wired* have a default in `api/app/config.py` but are not passed
 | `CLAUDE_RUNNER_TOKEN` | **required** | api, worker, claude | Shared bearer secret between the grader client and the runner |
 | `TINYAUTH_URL`, `TINYAUTH_INSTANCES` | `http://tinyauth:3000`, set by `run.sh` | api, worker | Where the API asks who the visitor is (the base domain's Tinyauth; extra domains each have one, `host=url,...`). Not meant to be edited |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_WHITELIST` | empty | tinyauth | Optional Google sign-in at the gateway; the whitelist names the emails (or `@domain`s) allowed in. Redirect URI `https://auth.<DOMAIN>:<port>/api/oauth/callback/google` |
-| `BOOTSTRAP_ADMIN_EMAIL` | `admin@example.com` | lldap, api | The email of LLDAP's built-in `admin` user (an app admin). `migrate` skips an old user with the same email |
+| `BOOTSTRAP_ADMIN_EMAIL` | `admin@example.com` | lldap, api | The email of LLDAP's built-in `admin` user (an app admin). `migrate-passwords` skips an old user with the same email |
 | `DB_PASSWORD` | `grader` | db, api, worker | Postgres password (built into `DATABASE_URL`) |
 | `GRADER_PROVIDER` | `claude_runner` (compose) | api, worker | `claude_runner` (CLI in the `claude` container), `claude_cli` (CLI in the same process), `fake`, `anthropic_api` (stub). The code default outside compose is `claude_cli` |
 | `CLAUDE_MODEL` | `claude-sonnet-5-5` | api, worker | Model used unless the exam sets an override |
@@ -422,21 +423,19 @@ Both are checked (`gzip -t`, `tar -t`, the dump's closing line) and a failed run
 (see [below](#moving-from-podman-volumes-to-data)) the scans are read from the old `papergrader_storage` volume, but the database must be running, so back up
 **after** `migrate-volumes` and `up`. `.env` and `gateway/tls/` are not included: **copy them yourself** (`LLDAP_KEY_SEED` must never change).
 
-**Restore the database** into a fresh cluster (stack down, `data/db` emptied so Postgres makes a new cluster, then only the database up):
+**Restore** with one command (it needs a terminal; you type `yes`):
 
 ```sh
-./run.sh down && podman unshare find data/db -mindepth 1 -delete      # empty it (the folder and its owner stay)
-./run.sh compose up -d db
-gunzip -c backups/<time>/db.sql.gz | podman exec -i papergrader-database psql -U grader -d postgres   # "already exists" for the grader role/database is expected
+./run.sh restore backups/20261218-031307              # the database and the scans
+./run.sh restore --db-only backups/20261218-031307    # (--files-only: just the scans)
+./run.sh up                                           # restore leaves the stack stopped
 ```
 
-**Restore the scans** (stack down; this replaces `data/storage`):
-
-```sh
-./run.sh down && podman unshare find data/storage -mindepth 1 -delete
-podman unshare tar --numeric-owner -xpzf backups/<time>/storage.tar.gz -C data/storage
-./run.sh up
-```
+It checks both archives first (nothing is touched if either is damaged), saves what is there now to `backups/before-restore-<time>/` (skip with
+`--no-safety-copy`), stops the stack, then replaces `data/db` with a new cluster loaded from `db.sql.gz` (`ERROR: role/database "grader" already exists`
+for the two objects every new cluster has is expected and filtered out; any other error stops it) and/or `data/storage` with the archive, and gives the
+`grader` role the password in `.env`. Restore with the same `.env` the backup was made under: `LLDAP_KEY_SEED` must match or LLDAP cannot read the
+restored password hashes. It refuses while the data is still in the old podman volumes (run `migrate-volumes` first).
 
 There is no Claude login to back up (it is in `.env`). Also keep `.env` (all secrets: **`LLDAP_KEY_SEED` must stay the same** or LLDAP can no
 longer read its stored password hashes) and `gateway/tls/` if you installed your own certificate.
@@ -462,12 +461,12 @@ in LLDAP are untouched.
 
 **The first update from a version that let podman-compose pick container names** (`papergrader_api_1`): `up` first stops and removes those containers
 (the database gets 30 s to flush), then starts the new, descriptively named ones on the same data. Nothing in it is touched, so the data is
-all still there. If this install used the old password login, `up` also tells you to run `./run.sh migrate`.
+all still there. If this install used the old password login, `up` also tells you to run `./run.sh migrate-passwords`.
 
 ### Reset
 
 `./run.sh down` stops the stack and keeps data. Deleting `./data` (`podman unshare rm -rf data`: its files belong to container uids) **deletes** the database
-(grades **and** the LLDAP users), the stored scans and Caddy's state. Delete `.env` as well to get new secrets. Neither a reset nor `up` ever re-imports old users: that is only ever `./run.sh migrate`, run by you.
+(grades **and** the LLDAP users), the stored scans and Caddy's state. Delete `.env` as well to get new secrets. Neither a reset nor `up` ever re-imports old users: that is only ever `./run.sh migrate-passwords`, run by you.
 
 ### Data folders
 

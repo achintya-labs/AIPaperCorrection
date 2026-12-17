@@ -33,7 +33,7 @@ docker-compose.domains.yml
 # your own login-screen background images (point LOGIN_BACKGROUND in .env at one)
 /backgrounds/
 
-# users exported from an older install for the LDAP bootstrap (contains emails), and the reminder to run ./run.sh migrate
+# users exported from an older install for the LDAP bootstrap (contains emails), and the reminder to run ./run.sh migrate-passwords
 ldap-bootstrap/
 .migrate-pending
 

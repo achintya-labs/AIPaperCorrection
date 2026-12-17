@@ -70,9 +70,10 @@ and the CSVs for every import mode (`scripts/make-sample-data.py` regenerates it
 | `./run.sh status`, `logs [service]` | the containers, follow logs (e.g. `logs gateway`, `logs directory`) |
 | `./run.sh claude-token` | sign Claude in once and print the token for `.env` (also `claude-status`; `claude-login`/`claude-logout` were removed) |
 | `./run.sh backup [--db-only\|--files-only] [DIR]` | back up the database (`pg_dumpall`) and the uploaded scans to `backups/<time>/` |
+| `./run.sh restore [--db-only\|--files-only] BACKUP_DIR` | put a backup back (replaces the database and/or the scans; asks for `yes`, saves what is there first) |
 | `./run.sh migrate-volumes` | **manual, one-time**: for installs that still keep their data in podman volumes: copies it into `./data`, verifies it, then deletes the volumes |
 | `./run.sh domains [list\|add D\|remove D\|set A,B]` | serve the app on more, unrelated domains ([details](docs/how-it-runs.md#single-sign-on)) |
-| `./run.sh migrate` | **manual, never part of `up`**: only for installs that used the old password login ([below](#moving-users-from-an-older-install)) |
+| `./run.sh migrate-passwords` | **manual, never part of `up`**: only for installs that used the old password login ([below](#moving-users-from-an-older-install)) |
 | `./run.sh caddy FILE` | put a new Caddyfile into the running gateway and reload it, no rebuild (`--show`, `--revert`; [details](docs/how-it-runs.md#changing-the-gateways-caddyfile-on-a-live-server)) |
 | `./run.sh compose ARGS` | any `podman-compose` command for this project, e.g. `./run.sh compose exec -T database psql -U grader grader` |
 | `./run.sh dev ...` | developers, in a git checkout: `setup`, `test`, `test-api`, `test-web`, `test-pg`, `test-claude`, `lint`, `rebuild` |
@@ -125,11 +126,11 @@ enrolled and links there.
   (keep `.env`, `gateway/` and `ldap-bootstrap/`), then run `./run.sh up`. From then on `./run.sh update` does it.
 - **First update to this version from an older one:** the containers are renamed (`papergrader_api_1` becomes `papergrader-api`). `up` stops and
   removes the old ones first (the database gets time to flush); the data is kept. An install that used the old password
-  login is told to run `./run.sh migrate`.
+  login is told to run `./run.sh migrate-passwords`.
 
 ### Moving users from an older install
 The app's own password login is gone; sign-in is Tinyauth + LLDAP. An install that used passwords (`AUTH_MODE=local`) is switched over by
-`./run.sh up`, which **does not touch your users**, then reminds you until you run **`./run.sh migrate`**. It exports the active users (id, email,
+`./run.sh up`, which **does not touch your users**, then reminds you until you run **`./run.sh migrate-passwords`**. It exports the active users (id, email,
 name, role) and imports them into LLDAP, each in the group matching their old role. It is manual on purpose and safe to run again. Everyone
 keeps their papers and grades: on first sign-in they are matched by email. **Passwords can't be carried over** (they were bcrypt hashes): set one
 per person in LLDAP, or use Google sign-in (`OAUTH_WHITELIST` in `.env`). Back up the database first: `./run.sh backup`.

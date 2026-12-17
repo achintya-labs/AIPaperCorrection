@@ -26,7 +26,7 @@ retire_legacy_containers() {
   task "Removing them" retire_legacy_rm
 }
 
-# Part of ./run.sh migrate: print the existing users as LLDAP bootstrap documents into
+# Part of ./run.sh migrate-passwords: print the existing users as LLDAP bootstrap documents into
 # ldap-bootstrap/users.jsonl. Nothing here runs on `up`, so nothing ever re-triggers a migration by itself. The file is written HERE, on
 # the host, from the container's stdout: a container can't write into a bind-mounted host folder under rootless Podman (the api
 # runs as uid 1000, the folder belongs to another uid). Users keep their papers and grades: the app matches them by email on
@@ -52,7 +52,7 @@ export_users() {
   info "$(wc -l < ldap-bootstrap/users.jsonl | tr -d ' ') user(s) written to ldap-bootstrap/users.jsonl"
 }
 
-# MANUAL, only ./run.sh migrate: for an install that used the app's own password login. Copies its people (id, email, name, role) into the new user
+# MANUAL, only ./run.sh migrate-passwords: for an install that used the app's own password login. Copies its people (id, email, name, role) into the new user
 # directory (LLDAP) WITHOUT passwords (bcrypt hashes can't be imported), in the group matching their old role. They keep their papers and grades:
 # on first sign-in the app matches them by email. Safe to repeat. After this, give people a password in LLDAP, or let them use Google sign-in.
 migrate_users() {
@@ -242,6 +242,6 @@ pending_notice() {
   [ ! -e .migrate-pending ] || {
     step "Action needed"
     warn "This install used the old password login and its people are not in the new user directory yet."
-    note "Run ./run.sh migrate once to copy them (no passwords; they keep their papers and grades)."
+    note "Run ./run.sh migrate-passwords once to copy them (no passwords; they keep their papers and grades)."
   }
 }

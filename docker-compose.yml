@@ -12,7 +12,7 @@ x-app-env: &app-env
   # Tinyauth: run.sh writes TINYAUTH_INSTANCES ("host=url,...") into .env.
   TINYAUTH_URL: http://tinyauth:3000
   TINYAUTH_INSTANCES: ${TINYAUTH_INSTANCES:-}
-  # LLDAP's built-in admin; `migrate` skips an old user with this email (it would collide with that account)
+  # LLDAP's built-in admin; `migrate-passwords` skips an old user with this email (it would collide with that account)
   BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
   # Who is allowed in, and as what: the LDAP directory (LLDAP)
   LDAP_URL: ldap://lldap:3890
@@ -282,7 +282,7 @@ services:
     tmpfs: [/data]  # the image declares /data as a VOLUME: without this podman makes a new anonymous volume for it on every (re)create
 
   # One-shot: the read-only account Tinyauth and the app bind with, the two role groups, and the built-in admin as an app admin.
-  # It never imports people: moving users from an older install is a manual step (./run.sh migrate).
+  # It never imports people: moving users from an older install is a manual step (./run.sh migrate-passwords).
   lldap-bootstrap:
     container_name: papergrader-directory-bootstrap
     profiles: ["setup"]
@@ -320,7 +320,7 @@ services:
         exec /app/bootstrap.sh
 
   # MANUAL, never started by `up`: imports the users exported from an older install (./ldap-bootstrap/users.jsonl) into LLDAP.
-  # Run it through ./run.sh migrate. Accounts are created WITHOUT passwords and put in their role group.
+  # Run it through ./run.sh migrate-passwords. Accounts are created WITHOUT passwords and put in their role group.
   lldap-import:
     container_name: papergrader-directory-import
     profiles: ["migrate"]

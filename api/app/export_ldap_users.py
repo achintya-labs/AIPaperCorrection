@@ -1,6 +1,6 @@
 """One-time migration helper: print the app's existing users as LLDAP bootstrap documents, one JSON object per line.
 
-    python -m app.export_ldap_users            (run `./run.sh migrate`, which does this for you)
+    python -m app.export_ldap_users            (run `./run.sh migrate-passwords`, which does this for you)
 
 Writes only to stdout (a summary goes to stderr): run.sh redirects it into ldap-bootstrap/users.jsonl ON THE HOST. The container
 never writes to a bind mount, because rootless Podman maps the host user to a different uid than the one the api runs as, so a

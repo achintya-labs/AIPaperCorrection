@@ -25,8 +25,8 @@ cd "$(dirname "$0")"
 VERSION=dev
 
 # The functions live in scripts/lib/*.sh (definitions only, sourced here so they share this script's variables). The folder must stay next to
-# run.sh; a release bundle ships it too. One file per job: output, tasks, help, env, update, destroy, data, migrate, backup, domains, stack, caddy, claude.
-for _lib in output tasks help env update destroy data migrate backup domains stack caddy claude; do
+# run.sh; a release bundle ships it too. One file per job: output, tasks, help, env, update, destroy, data, migrate, backup, restore, domains, stack, caddy, claude.
+for _lib in output tasks help env update destroy data migrate backup restore domains stack caddy claude; do
   [ -f "scripts/lib/$_lib.sh" ] || { echo "run.sh: scripts/lib/$_lib.sh is missing: the scripts/lib folder must stay next to run.sh" >&2; exit 1; }
   # shellcheck disable=SC1090
   . "scripts/lib/$_lib.sh"
@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
     --https-port) [ $# -ge 2 ] || die "--https-port needs a value"; HTTPS_PORT_ARG=$2; shift 2 ;;
     --domain) [ $# -ge 2 ] || die "--domain needs a value"; DOMAIN_ARG=$2; shift 2 ;;
     --extra-domains) die "--extra-domains is now a command: ./run.sh domains set A,B   (or: domains add D, domains remove D, domains list)" ;;
-    --auth-mode|--host) die "$1 is gone: the app's own password login (AUTH_MODE=local) was removed. Sign-in is the gateway now. If this install used passwords, run ./run.sh migrate once." ;;
+    --auth-mode|--host) die "$1 is gone: the app's own password login (AUTH_MODE=local) was removed. Sign-in is the gateway now. If this install used passwords, run ./run.sh migrate-passwords once." ;;
     -h|--help) show_help "$CMD"; exit 0 ;;
     -*) if [ -n "$CMD" ]; then REST="$REST $1"; shift   # a flag that belongs to the command (update --check)
         else die "unknown option $1 (see ./run.sh --help)"; fi ;;
@@ -53,11 +53,12 @@ while [ $# -gt 0 ]; do
 done
 CMD=${CMD:-up}
 case "$CMD" in
-  up|down|restart|status|logs|update|self-destruct|migrate|migrate-volumes|backup|claude-status|claude-token|domains|compose|caddy|dev|version|help) ;;
+  up|down|restart|status|logs|update|self-destruct|migrate-passwords|migrate-volumes|backup|restore|claude-status|claude-token|domains|compose|caddy|dev|version|help) ;;
   claude-login|claude-logout) die "'$CMD' was removed (the Claude login no longer lives in a volume). To sign in: ./run.sh claude-token, put the token in .env as CLAUDE_CODE_OAUTH_TOKEN=..., then ./run.sh restart. To sign out: delete that line (or ANTHROPIC_API_KEY) from .env." ;;
   pull|pullup) die "'$CMD' was replaced by: ./run.sh update   (it downloads the newest release's run.sh and images together, then restarts)" ;;
   login) die "'login' was removed: ./run.sh claude-token prints a token for .env (CLAUDE_CODE_OAUTH_TOKEN)" ;;
-  export-users) die "'export-users' is part of: ./run.sh migrate" ;;
+  migrate) die "'migrate' was renamed: ./run.sh migrate-passwords (copies the users of the old password login). To move the data out of podman volumes: ./run.sh migrate-volumes" ;;
+  export-users) die "'export-users' is part of: ./run.sh migrate-passwords" ;;
   env) die "'env' was removed: ./run.sh status shows the containers, and the settings are in .env" ;;
   *) die "unknown command '$CMD' (see ./run.sh --help)" ;;
 esac
@@ -165,9 +166,10 @@ case "$CMD" in
   up) do_up ;;
   down) do_down ;;
   restart) legacy_guard; do_down && do_up ;;
-  migrate) migrate_users ;;
+  migrate-passwords) migrate_users ;;
   migrate-volumes) migrate_volumes ;;
   backup) do_backup $REST ;;
+  restore) do_restore $REST ;;
   domains) domains_cmd "$@" ;;
   compose) [ $# -gt 0 ] || die "usage: ./run.sh compose <podman-compose arguments>, e.g. ./run.sh compose exec -T db pg_dump -U grader grader"
            compose "$@" >&3 ;;

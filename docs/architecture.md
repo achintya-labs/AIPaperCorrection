@@ -54,7 +54,7 @@ flowchart LR
 | `caddy` (container `papergrader-gateway`) | `gateway/Dockerfile` (Caddy + Coraza + OWASP CRS), `gateway/Caddyfile` | The **only published port**. WAF first, then Tinyauth `forward_auth` (keeps signed-out people out), then `web`. Serves `<DOMAIN>` (the app), `auth.<DOMAIN>` and `lldap.<DOMAIN>`, and the extra domains | its TLS certificates (`gateway/tls/`) |
 | `tinyauth` (`papergrader-sso`) | `ghcr.io/tinyauthapp/tinyauth` | Login portal; checks LDAP (and optionally Google); **answers the API's "who is this cookie?"** (`/api/context/user`). With `EXTRA_DOMAINS` there is one more instance per extra domain (`papergrader-sso-<domain>`), each with its own cookie | its bind password, Google keys |
 | `lldap` (`papergrader-directory`) | `lldap/lldap` on Postgres | The user directory and its admin UI: users, passwords, the two role groups | its Postgres password, JWT secret, key seed |
-| `papergrader-directory-db-init`, `-bootstrap` | `postgres:16`, `lldap/lldap` | One-shots (profile `setup`) that `./run.sh up` runs with `--rm` before the services above: create the `lldap` role/database; create the read-only account, the two role groups and the built-in admin as an app admin. `-import` (profile `migrate`) runs only on `./run.sh migrate` | |
+| `papergrader-directory-db-init`, `-bootstrap` | `postgres:16`, `lldap/lldap` | One-shots (profile `setup`) that `./run.sh up` runs with `--rm` before the services above: create the `lldap` role/database; create the read-only account, the two role groups and the built-in admin as an app admin. `-import` (profile `migrate`) runs only on `./run.sh migrate-passwords` | |
 | `web` | `web/` (Astro 5, Node adapter, React 18 islands) | Pages, sign-in notices, role gate for `/admin`, same-origin proxy `/api/*` → `api` | nothing secret |
 | `api` (`papergrader-api`) | `api/` (FastAPI, SQLAlchemy 2, Alembic) | Asks Tinyauth who the visitor is (with their cookie), looks the person up in LDAP for the role, exams/rubrics, import, review, export. Runs migrations on start | DB password, LDAP bind password |
 | `worker` | same image as `api` | Claims queued papers, renders pages, calls the grader, validates and stores results; recovers stale jobs | DB password, runner token |
@@ -75,7 +75,7 @@ api/app/
   db.py, models/     SQLAlchemy engine/session, all tables
   auth/              current_user (identity.py: cookie -> Tinyauth -> email; directory.py: LDAP role), require_admin, require_permission,
                      directory.py (LDAP: person by email, role from groups, listing), sso.py (users-table cache sync)
-  export_ldap_users.py  one-off: prints existing users as LLDAP import lines (used by ./run.sh migrate)
+  export_ldap_users.py  one-off: prints existing users as LLDAP import lines (used by ./run.sh migrate-passwords)
   routes/            auth, exams, overview, submissions, imports, grading, review
   pdf/               PyMuPDF helpers under a global lock: page_count, extract_ranges, render_pages
   storage/           Storage protocol + LocalStorage (path-traversal guarded)
