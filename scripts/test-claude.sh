@@ -20,7 +20,7 @@ print(f"Provider: {p.name}")
 st = p.status()
 print(f"Status:   {st}")
 if not st.get("ready"):
-    print("FAIL: Claude is not ready. Run ./run.sh claude-login or check ANTHROPIC_API_KEY.", file=sys.stderr)
+    print("FAIL: Claude is not ready. Set CLAUDE_CODE_OAUTH_TOKEN (./run.sh claude-token) or ANTHROPIC_API_KEY.", file=sys.stderr)
     sys.exit(1)
 
 doc = fitz.open()

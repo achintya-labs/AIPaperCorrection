@@ -162,7 +162,7 @@ class ExecTimeout(GraderError):
 def _explain(message: str) -> str:
     """Turn known CLI failures into something an admin can act on."""
     if "not logged in" in message.lower():
-        return f"Claude is not logged in. Run ./run.sh claude-login on the server. (CLI said: {message})"
+        return f"Claude is not logged in. Put a token (./run.sh claude-token) in .env as CLAUDE_CODE_OAUTH_TOKEN, or set ANTHROPIC_API_KEY, then run ./run.sh restart. (CLI said: {message})"
     return message
 
 
@@ -332,8 +332,8 @@ class LocalExecutor:
             info = json.loads(proc.stdout)
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
             return {"ready": False, "detail": f"Could not check Claude status: {e}"}
-        # An API key in the environment authenticates without a login.
-        ready = bool(info.get("loggedIn")) or bool(os.environ.get("ANTHROPIC_API_KEY"))
+        # An API key or an OAuth token in the environment authenticates without a login (./run.sh claude-token; there is no login volume).
+        ready = bool(info.get("loggedIn")) or bool(os.environ.get("ANTHROPIC_API_KEY")) or bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
         # plan_quota: are there Claude plan limits (session/weekly) to show? Not with an API key (per-minute limits only).
         return {
             "ready": ready,

@@ -29,6 +29,6 @@ cat <<'MSG'
 
 Next:
   ./run.sh up                     # builds the images from this checkout and starts everything (creates .env on the first run)
-  ./run.sh claude-login
+  ./run.sh claude-token           # prints a token: put it in .env as CLAUDE_CODE_OAUTH_TOKEN (or set ANTHROPIC_API_KEY), then ./run.sh restart
   ./run.sh dev test               # the same checks the commit hook and CI run
 MSG

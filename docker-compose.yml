@@ -1,5 +1,5 @@
 # Paper Grader. Start it with ./run.sh (never a bare podman-compose: run.sh does the setup, certificates and updates).
-# The project name is fixed here, so the containers and volumes have the same names no matter what the folder is called.
+# The project name is fixed here, so the containers and networks have the same names no matter what the folder is called.
 # Every container has a descriptive name (papergrader-<role>); the service names below are what the containers call each other.
 name: papergrader
 
@@ -42,7 +42,7 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-grader}
       POSTGRES_DB: grader
     volumes:
-      - dbdata:/var/lib/postgresql/data
+      - ./data/db:/var/lib/postgresql/data:z  # a host folder, owned by the container's postgres user (run.sh sets that up); ./run.sh backup dumps it
     restart: unless-stopped
     # SIGINT = Postgres "fast shutdown": flushes and exits promptly. The default SIGTERM waits for every
     # client to disconnect and can outlast the grace period, which forces crash recovery on the next start.
@@ -59,7 +59,7 @@ services:
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/api:${PAPERGRADER_TAG:-local}
     environment: *app-env
     volumes:
-      - storage:/data/storage
+      - ./data/storage:/data/storage:z  # uploaded PDFs and page images (host folder ./data/storage)
     depends_on:
       db:
         condition: service_healthy
@@ -91,7 +91,7 @@ services:
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/api:${PAPERGRADER_TAG:-local}  # same image as api, different command
     environment: *app-env
     volumes:
-      - storage:/data/storage
+      - ./data/storage:/data/storage:z  # uploaded PDFs and page images (host folder ./data/storage)
     depends_on:
       db:
         condition: service_healthy
@@ -102,8 +102,8 @@ services:
     stop_grace_period: 20s
     command: python -m app.jobs.worker
 
-  # Owns the Claude CLI and the Claude login. Internal network only (no published port).
-  # First-time login:  ./run.sh claude-login
+  # Owns the Claude CLI and its credentials (from the environment). Internal network only (no published port).
+  # Sign-in: CLAUDE_CODE_OAUTH_TOKEN (./run.sh claude-token) or ANTHROPIC_API_KEY in .env. Nothing is stored in this container.
   claude:
     container_name: papergrader-claude-runner
     build:
@@ -113,7 +113,7 @@ services:
     environment:
       CLAUDE_RUNNER_TOKEN: ${CLAUDE_RUNNER_TOKEN:?set CLAUDE_RUNNER_TOKEN in .env (e.g. openssl rand -hex 32)}
       CLAUDE_RUNNER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
-      # Optional alternatives to the interactive login. Leave empty to use the login volume.
+      # How Claude signs in: one of these two (there is no login volume any more). ./run.sh claude-token prints a token for CLAUDE_CODE_OAUTH_TOKEN.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       CLAUDE_BARE: ${CLAUDE_BARE:-false}  # --bare ignores the login; only for API-key setups
@@ -134,8 +134,6 @@ services:
       OTEL_METRIC_EXPORT_INTERVAL: ${OTEL_METRIC_EXPORT_INTERVAL:-1000}
       OTEL_LOGS_EXPORT_INTERVAL: ${OTEL_LOGS_EXPORT_INTERVAL:-1000}
       CLAUDE_CODE_OTEL_SHUTDOWN_TIMEOUT_MS: ${CLAUDE_CODE_OTEL_SHUTDOWN_TIMEOUT_MS:-5000}
-    volumes:
-      - claude-home:/home/claude  # the Claude login (~/.claude, ~/.claude.json) survives restarts, recreates and updates
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/health')"]
@@ -187,8 +185,7 @@ services:
       - ./gateway/tls:/etc/caddy/tls:ro,z
       - ./gateway/sites:/etc/caddy/sites:ro,z  # the sites for EXTRA_DOMAINS, written by run.sh
       - ./backgrounds:/srv/backgrounds:ro,z  # login-screen background images, served at /backgrounds/<file> on the login addresses (LOGIN_BACKGROUND)
-      - caddy_data:/data
-      - caddy_config:/config
+      - ./data/caddy:/data:z  # Caddy's state (ACME account and certificates); its autosaved config is rebuilt from the Caddyfile and is not kept
     networks: [default, edge]
     depends_on:
       tinyauth:
@@ -225,6 +222,7 @@ services:
       TINYAUTH_LDAP_SEARCHFILTER: (uid=%s)
       TINYAUTH_LDAP_INSECURE: "true"
     networks: [default, edge]  # edge: outbound internet for Google sign-in
+    tmpfs: [/data]  # the image declares /data as a VOLUME: without this podman makes a new anonymous volume for it on every (re)create
     # Depends on lldap (a long-running service). It must NOT depend on the one-shot setup containers: Podman records such a
     # dependency as --requires, and after a reboot it then refuses to restart this container because the one-shot has exited
     # ("dependencies ... are not running: container state improper"). run.sh runs the setup first instead.
@@ -240,6 +238,7 @@ services:
     profiles: ["setup"]  # run by ./run.sh up before the services that need it (never a dependency, see tinyauth)
     image: docker.io/library/postgres:16
     restart: "no"
+    tmpfs: [/var/lib/postgresql/data]  # only the psql client is used here; the image declares this path as a VOLUME (an anonymous volume per run)
     environment:
       PGPASSWORD: ${DB_PASSWORD:-grader}
       LLDAP_DB_PASSWORD: ${LLDAP_DB_PASSWORD:-}
@@ -280,6 +279,7 @@ services:
       retries: 20
       start_period: 10s
     restart: unless-stopped  # no published ports: the UI is served through caddy, LDAP is for tinyauth and the api
+    tmpfs: [/data]  # the image declares /data as a VOLUME: without this podman makes a new anonymous volume for it on every (re)create
 
   # One-shot: the read-only account Tinyauth and the app bind with, the two role groups, and the built-in admin as an app admin.
   # It never imports people: moving users from an older install is a manual step (./run.sh migrate).
@@ -288,6 +288,7 @@ services:
     profiles: ["setup"]
     image: docker.io/lldap/lldap:stable
     restart: "no"
+    tmpfs: [/data]  # the image declares /data as a VOLUME: without this podman makes a new anonymous volume for it on every (re)create
     depends_on:
       lldap:
         condition: service_healthy
@@ -325,6 +326,7 @@ services:
     profiles: ["migrate"]
     image: docker.io/lldap/lldap:stable
     restart: "no"
+    tmpfs: [/data]  # the image declares /data as a VOLUME: without this podman makes a new anonymous volume for it on every (re)create
     environment:
       LLDAP_URL: http://lldap.:17170
       LLDAP_ADMIN_USERNAME: admin
@@ -351,16 +353,3 @@ services:
 networks:
   default: {}  # declared explicitly: podman-compose refuses `networks: [default, ...]` on a service otherwise
   edge:  # the gateway and the sign-in services (tinyauth) only: the published port, and outbound internet for Google sign-in
-
-# Volume names are pinned (name:) so that data from earlier versions is found again: these are the names podman-compose always gave them.
-volumes:
-  dbdata:
-    name: papergrader_dbdata  # the database (people's papers, grades, the user directory)
-  storage:
-    name: papergrader_storage  # uploaded PDFs and page images
-  claude-home:
-    name: papergrader_claude-home  # the Claude login
-  caddy_data:
-    name: papergrader_caddy_data  # gateway state
-  caddy_config:
-    name: papergrader_caddy_config

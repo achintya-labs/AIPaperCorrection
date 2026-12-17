@@ -24,7 +24,7 @@ Who does what, from an empty system to an exported gradebook.
 ```mermaid
 flowchart TD
     subgraph setup["Admin: one-time setup"]
-        A1["Start the stack"] --> A2["Sign Claude in once<br/>./run.sh claude-login"]
+        A1["Start the stack"] --> A2["Sign Claude in once<br/>./run.sh claude-token, token into .env"]
         A2 --> A3["Add TAs in LLDAP<br/>group papergrader_tas"]
         A3 --> A4["Create exam"]
         A4 --> A5["Write rubric<br/>questions, max points, criteria"]
@@ -183,7 +183,7 @@ sequenceDiagram
     autonumber
     participant W as Worker thread
     participant DB as Postgres
-    participant ST as Storage volume
+    participant ST as Storage folder
     participant P as ClaudeCliProvider
     participant R as Runner in claude container
     participant C as claude CLI
@@ -384,16 +384,16 @@ Authentication facts:
 ```mermaid
 flowchart TD
     S["docker compose up / podman-compose up"] --> H["claude container healthy<br/>liveness only: GET /health"]
-    H --> L{"Credentials present in the<br/>claude-home volume, or API key,<br/>or OAuth token env var?"}
+    H --> L{"API key or OAuth token<br/>in the container's environment (.env)?"}
     L -- no --> N1["claude auth status: loggedIn false<br/>GET /grader/status: ready false<br/>Admin sees warning banner on Exams page"]
-    N1 --> N2["Admin runs: ./run.sh claude-login<br/>= claude auth login in the container"]
+    N1 --> N2["Admin runs: ./run.sh claude-token<br/>= claude setup-token in a one-off container"]
     N2 --> N3["Open printed URL in a browser,<br/>sign in, paste the code back"]
-    N3 --> N4["Credentials stored in claude-home volume"]
+    N3 --> N4["Put the printed token in .env as<br/>CLAUDE_CODE_OAUTH_TOKEN, ./run.sh restart"]
     N4 --> OK
-    N1 --> ALT["Alternative: ./run.sh claude-token,<br/>put CLAUDE_CODE_OAUTH_TOKEN in .env,<br/>or set ANTHROPIC_API_KEY"]
+    N1 --> ALT["Alternative: set ANTHROPIC_API_KEY in .env"]
     ALT --> OK
     L -- yes --> OK["ready true<br/>papers grade normally"]
-    N1 -. "papers imported meanwhile" .-> F["Fail with: Claude is not logged in.<br/>Run ./run.sh claude-login"]
+    N1 -. "papers imported meanwhile" .-> F["Fail with: Claude is not logged in.<br/>Run ./run.sh claude-token"]
     F --> R["After login: Grade all"]
     R --> OK
 ```
@@ -408,18 +408,18 @@ names the fix instead of an empty error.
 ## 8. Restarts and recovery
 
 What happens when the host, the container engine or a single container goes down and comes back. Data lives in
-named volumes, so it is never in the container itself.
+host folders under ./data (bind mounts), so it is never in the container itself.
 
 ```mermaid
 flowchart TD
-    D["Container engine or host restarts,<br/>or a container crashes"] --> V{"Volumes intact?<br/>dbdata, storage, claude-home"}
+    D["Container engine or host restarts,<br/>or a container crashes"] --> V{"Data folders intact?<br/>data/db, data/storage, data/caddy"}
     V -- "yes: normal restart, down, or recreate" --> P["restart: unless-stopped<br/>brings each service back<br/>Docker: automatic<br/>rootless podman after a reboot: needs linger and podman-restart.service"]
-    V -- "no: down -v, or volume pruned" --> X["Data is gone: restore from backup"]
+    V -- "no: ./data deleted" --> X["Data is gone: restore from backup"]
 
     P --> DB["db starts<br/>clean stop: normal start<br/>crash: replays its write-ahead log first"]
     P --> API["api starts<br/>retries the migration for about 60 s<br/>until the db accepts connections"]
     P --> WK["worker starts"]
-    P --> CL["claude starts<br/>login is read from claude-home"]
+    P --> CL["claude starts<br/>credentials come from .env"]
     P --> WEB["web starts"]
 
     API --> H{"health check passes?"}

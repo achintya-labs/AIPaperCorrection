@@ -37,12 +37,10 @@ flowchart LR
         WRK -->|"HTTP + bearer token<br/>pages and prompt"| CLD
         API -->|"status check<br/>bearer token"| CLD
 
-        V1[("storage volume<br/>PDFs, page PNGs")]
-        V2[("claude-home volume<br/>Claude login")]
-        V3[("dbdata volume")]
+        V1[("data/storage folder<br/>PDFs, page PNGs")]
+        V3[("data/db folder<br/>Postgres")]
         API --- V1
         WRK --- V1
-        CLD --- V2
         DB --- V3
     end
 

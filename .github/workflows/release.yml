@@ -108,6 +108,7 @@ jobs:
           dir="papergrader-$TAG"
           mkdir -p "$dir"
           cp run.sh docker-compose.yml .env.example "$dir/"
+          mkdir "$dir/scripts" && cp -r scripts/lib "$dir/scripts/lib"  # run.sh sources these
           # Lock the bundle to this exact version: its compose file names the published images of THIS tag (the same string docker/metadata-action
           # pushes for a tag ref, e.g. v0.10.1-beta), and the tag is baked into run.sh as VERSION. A release's run.sh and images always match;
           # `./run.sh update` downloads the next release's bundle (run.sh and compose file together) and restarts on it.

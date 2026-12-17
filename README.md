@@ -41,7 +41,7 @@ Releases page) or a git checkout (the first start builds the images, which takes
 
 ```sh
 ./run.sh --domain lan.internal --admin-email me@example.edu   # first run: writes .env with fresh secrets, then starts everything
-./run.sh claude-login                                         # once: sign Claude in (inside the claude container)
+./run.sh claude-token                                         # once: prints a token; put it in .env as CLAUDE_CODE_OAUTH_TOKEN, then ./run.sh restart
 ```
 
 1. **Hosts file.** Every machine that browses to it needs a line for the three names, with this machine's address
@@ -65,10 +65,12 @@ and the CSVs for every import mode (`scripts/make-sample-data.py` regenerates it
 | Command | Does |
 |---|---|
 | `./run.sh up` | start or recreate everything (a git checkout builds the images first; a release bundle pulls them) |
-| `./run.sh down` / `restart` | stop and remove the containers (data stays in volumes) / down then up |
+| `./run.sh down` / `restart` | stop and remove the containers (data stays in `./data`) / down then up |
 | `./run.sh update [VERSION]` | install the newest release (or the given one): downloads its `run.sh` and compose file, then restarts on it. `--check` only reports. Not for a git checkout (`git pull`) |
 | `./run.sh status`, `logs [service]` | the containers, follow logs (e.g. `logs gateway`, `logs directory`) |
-| `./run.sh claude-login` | sign Claude in once (also `claude-status`, `claude-logout`, `claude-token`) |
+| `./run.sh claude-token` | sign Claude in once and print the token for `.env` (also `claude-status`; `claude-login`/`claude-logout` were removed) |
+| `./run.sh backup [--db-only\|--files-only] [DIR]` | back up the database (`pg_dumpall`) and the uploaded scans to `backups/<time>/` |
+| `./run.sh migrate-volumes` | **manual, one-time**: for installs that still keep their data in podman volumes: copies it into `./data`, verifies it, then deletes the volumes |
 | `./run.sh domains [list\|add D\|remove D\|set A,B]` | serve the app on more, unrelated domains ([details](docs/how-it-runs.md#single-sign-on)) |
 | `./run.sh migrate` | **manual, never part of `up`**: only for installs that used the old password login ([below](#moving-users-from-an-older-install)) |
 | `./run.sh caddy FILE` | put a new Caddyfile into the running gateway and reload it, no rebuild (`--show`, `--revert`; [details](docs/how-it-runs.md#changing-the-gateways-caddyfile-on-a-live-server)) |
@@ -122,7 +124,7 @@ enrolled and links there.
   nothing). Do the hop once by hand: download the new release bundle, copy its `run.sh`, `docker-compose.yml` and `.env.example` over the ones in your install folder
   (keep `.env`, `gateway/` and `ldap-bootstrap/`), then run `./run.sh up`. From then on `./run.sh update` does it.
 - **First update to this version from an older one:** the containers are renamed (`papergrader_api_1` becomes `papergrader-api`). `up` stops and
-  removes the old ones first (the database gets time to flush); the volumes, so all data, are kept. An install that used the old password
+  removes the old ones first (the database gets time to flush); the data is kept. An install that used the old password
   login is told to run `./run.sh migrate`.
 
 ### Moving users from an older install
@@ -130,10 +132,10 @@ The app's own password login is gone; sign-in is Tinyauth + LLDAP. An install th
 `./run.sh up`, which **does not touch your users**, then reminds you until you run **`./run.sh migrate`**. It exports the active users (id, email,
 name, role) and imports them into LLDAP, each in the group matching their old role. It is manual on purpose and safe to run again. Everyone
 keeps their papers and grades: on first sign-in they are matched by email. **Passwords can't be carried over** (they were bcrypt hashes): set one
-per person in LLDAP, or use Google sign-in (`OAUTH_WHITELIST` in `.env`). Back up the database first: `./run.sh compose exec -T database pg_dump -U grader grader > backup.sql`.
+per person in LLDAP, or use Google sign-in (`OAUTH_WHITELIST` in `.env`). Back up the database first: `./run.sh backup`.
 
 ### Resetting and starting over
-`./run.sh down` keeps all data. To wipe a stack, remove its volumes ([Reset](docs/how-it-runs.md#reset)); delete `.env` too for new secrets.
+`./run.sh down` keeps all data. To wipe a stack, delete the `data` folder ([Reset](docs/how-it-runs.md#reset)); delete `.env` too for new secrets.
 Neither re-runs a migration.
 
 ### Development
@@ -164,7 +166,7 @@ More in [docs/how-it-runs.md](docs/how-it-runs.md#troubleshooting).
 | [docs/development.md](docs/development.md) | Repo-local tooling, tests, the commit gate, CI and publishing images |
 | [docs/libraries.md](docs/libraries.md) | Suggested standard libraries |
 
-Data lives in named volumes and survives restarts and crashes (see [how-it-runs.md](docs/how-it-runs.md#restarts-reboots-and-durability)).
+Data lives in plain folders under `./data` (no podman volumes) and survives restarts and crashes (see [how-it-runs.md](docs/how-it-runs.md#restarts-reboots-and-durability)).
 
 Two things to know before you deploy:
 

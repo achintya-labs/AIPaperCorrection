@@ -60,7 +60,7 @@ export default function Exams({ permissions = [] }: { permissions?: string[] }) 
       {grader && !grader.ready && (
         <Alert tone="warn">
           <strong>Grading isn't ready{grader.detail ? `: ${grader.detail}` : ""}.</strong> Papers will fail until this is fixed.
-          To sign Claude in, run <span className="mono">./run.sh claude-login</span> on the server (once), then reload this page.
+          To sign Claude in, run <span className="mono">./run.sh claude-token</span> on the server, put the token in <span className="mono">.env</span> as <span className="mono">CLAUDE_CODE_OAUTH_TOKEN</span> (or set <span className="mono">ANTHROPIC_API_KEY</span>), run <span className="mono">./run.sh restart</span>, then reload this page.
         </Alert>
       )}
       {mayCreate && <form className="card row" onSubmit={create}>

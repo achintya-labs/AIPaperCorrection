@@ -107,15 +107,16 @@ jobs:
           # The gateway services are always on; only the one-shot containers sit behind compose profiles.
           podman-compose -p papergrader --profile setup --profile migrate config > /dev/null
           podman-compose -p papergrader config --services | grep -qx caddy
-          # Every container has a descriptive name, and the data volumes keep their old names (existing installs must find their data).
+          # Every container has a descriptive name, and the data lives in host folders under ./data (no podman volumes at all).
           podman-compose -p papergrader config | grep -q 'container_name: papergrader-gateway'
-          podman-compose -p papergrader config | grep -q 'name: papergrader_dbdata'
+          podman-compose -p papergrader config | grep -q 'data/db'
+          [ "$(podman-compose -p papergrader config | grep -c '^volumes:')" = 0 ]
           # the gateway publishes exactly one host port; the app, api and db publish none.
           [ "$(podman-compose -p papergrader config | grep -c '^    ports:')" = 1 ]
           PAPERGRADER_REGISTRY=ghcr.io/example/repo PAPERGRADER_TAG=1.2.3 \
             podman-compose -p papergrader config | grep -q 'image: ghcr.io/example/repo/api:1.2.3'
       - name: Shell scripts parse
-        run: for f in run.sh scripts/*.sh; do sh -n "$f"; done
+        run: for f in run.sh scripts/*.sh scripts/lib/*.sh; do sh -n "$f"; done
       - name: Lint the workflows
         run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color
 

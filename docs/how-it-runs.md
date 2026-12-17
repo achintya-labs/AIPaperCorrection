@@ -18,19 +18,21 @@ ranges (it prints the one-line fix if not), uses `podman-compose` if you already
 
 ```sh
 ./run.sh up --domain lan.internal --admin-email me@example.edu   # first run: writes .env with fresh secrets, then starts everything
-./run.sh claude-login                                            # once: sign Claude in
+./run.sh claude-token                                            # once: prints a token for .env (CLAUDE_CODE_OAUTH_TOKEN)
 ./run.sh update                                                  # later: install the newest release and restart on it
 ```
 
 | Command | Does |
 |---|---|
 | `./run.sh up` | (first run: `.env` and certificates), the one-time user-directory setup, then `podman-compose up -d --force-recreate` with the project name. **Don't call `podman-compose` directly** |
-| `./run.sh down` | stop and remove the containers (also the one-shot ones and the sign-in services of removed domains); data stays in the volumes |
+| `./run.sh down` | stop and remove the containers (also the one-shot ones and the sign-in services of removed domains); data stays in `./data` |
 | `./run.sh restart` | `down`, then `up` |
 | `./run.sh status`, `logs [service]` | the containers; follow logs (`gateway`, `sso`, `directory`, `database`, `api`, `worker`, `web`, `claude`) |
 | `./run.sh update [--check] [VERSION]` | release bundles: download the newest (or the given) release's `run.sh` and compose file, install them, restart. See [Updates](#upgrades) |
 | `./run.sh self-destruct` | **permanently** remove the grader from the machine, after you type a confirmation sentence. See [Self-destruct](#self-destruct) |
-| `./run.sh claude-login`, `claude-status`, `claude-logout`, `claude-token` | the [Claude login](#claude-login) |
+| `./run.sh claude-token`, `claude-status` | the [Claude login](#claude-login) (`claude-login` and `claude-logout` were removed) |
+| `./run.sh backup [--db-only\|--files-only] [DIR]` | back up the database and the uploaded scans to `backups/<time>/` ([Backups](#backups)) |
+| `./run.sh migrate-volumes` | one-time, manual: [move an install's data out of podman volumes](#moving-from-podman-volumes-to-data) |
 | `./run.sh domains [list\|add D\|remove D\|set A,B]` | [more domains](#single-sign-on) |
 | `./run.sh migrate` | **manual only** (never part of `up`): for an install that used the old password login, copy its people into LLDAP |
 | `./run.sh caddy FILE` | change the live gateway's Caddyfile (below) |
@@ -38,7 +40,7 @@ ranges (it prints the one-line fix if not), uses `podman-compose` if you already
 | `./run.sh version` | the release this `run.sh` belongs to (`dev` in a git checkout) |
 | `./run.sh dev setup\|test\|test-api\|test-web\|test-pg\|test-claude\|lint\|rebuild` | developers, in a git checkout only |
 
-The old names still answer: `pull` / `pullup` (now `update`), `login` (now `claude-login`), `export-users` (part of `migrate`), `env` (use `status`),
+The old names still answer: `pull` / `pullup` (now `update`), `login` (now `claude-token`), `export-users` (part of `migrate`), `env` (use `status`),
 `--extra-domains` (now `domains`), `--auth-mode` and `--host` (gone with the password login) print what replaced them and stop.
 
 The first run writes `.env` (mode 600) with fresh `CLAUDE_RUNNER_TOKEN`, `DB_PASSWORD`, the LLDAP and Tinyauth secrets and a random LDAP admin
@@ -50,10 +52,12 @@ and a coloured list of the containers at the end. The noisy output of podman and
 Colours and symbols appear only on a terminal (`NO_COLOR=1` turns the colours off, and a non-UTF-8 locale gets plain ASCII symbols). `compose` and `logs` print run.sh's own messages to stderr, so
 `./run.sh compose exec -T db pg_dump ... > backup.sql` contains only the dump.
 
-**Container and volume names.** Every container is named for its role: `papergrader-gateway` (Caddy), `papergrader-sso` (Tinyauth),
+**Container names and data folders.** Every container is named for its role: `papergrader-gateway` (Caddy), `papergrader-sso` (Tinyauth),
 `papergrader-directory` (LLDAP), `papergrader-database`, `papergrader-api`, `papergrader-worker`, `papergrader-web`, `papergrader-claude-runner`; the one-shot
-setup containers are `papergrader-directory-db-init`, `-bootstrap` and `-import`; each extra domain adds `papergrader-sso-<domain>`. Volumes keep
-their long-standing names (`papergrader_dbdata`, `papergrader_storage`, `papergrader_claude-home`, `papergrader_caddy_data`, `papergrader_caddy_config`) so an upgrade finds its data.
+setup containers are `papergrader-directory-db-init`, `-bootstrap` and `-import`; each extra domain adds `papergrader-sso-<domain>`. There are **no podman volumes**: the data lives in
+folders next to `run.sh` (`./data/db`, `./data/storage`, `./data/caddy`; see [Data folders](#data-folders)). An install from before that, which kept its data in
+volumes named `papergrader_dbdata`, `papergrader_storage`, `papergrader_caddy_data`, `papergrader_caddy_config` and `papergrader_claude-home`, moves over once with
+[`./run.sh migrate-volumes`](#moving-from-podman-volumes-to-data).
 
 ### Changing the gateway's Caddyfile on a live server
 
@@ -157,7 +161,7 @@ refuses short names when it can't prompt.
    containers (`papergrader-directory-db-init`, `-bootstrap`) run with `--rm` during `up`, so none are left over in `status`.
 2. The hosts file on the browsing machine has `<DOMAIN>`, `auth.<DOMAIN>` and `lldap.<DOMAIN>`; `https://<DOMAIN>:5904` shows the login portal.
 3. Sign in as `admin` (password `LLDAP_ADMIN_PASSWORD`). The Exams page shows no "Grading isn't ready" banner (or `GET /grader/status`
-   returns `"ready": true`); if it does, run `./run.sh claude-login`.
+   returns `"ready": true`); if it does, run `./run.sh claude-token` and put the token in `.env`.
 4. In LLDAP add a TA and put them in `papergrader_tas`; check they appear on the Admin page.
 5. Create an exam and a rubric, import one or two PDFs with *Preview* first, assigned to your TA.
 6. The papers go `uploaded` → (you press Grade) `queued` → `grading` → `ready for review`; sign in as the TA and review one.
@@ -189,7 +193,7 @@ Rows marked *not wired* have a default in `api/app/config.py` but are not passed
 | `WORKER_ID` | container hostname | worker | Identifies a worker so it can requeue its own interrupted jobs after a restart. Must be unique per running worker; containers already are. *not wired* |
 | `MAX_UPLOAD_MB` | `100` | api | Per uploaded file (413 above). *not wired* |
 | `CORS_ORIGINS` | `http://localhost:4321` | api | Unused in the proxy design (browser is same-origin). *not wired* |
-| `STORAGE_DIR` | `/data/storage` (compose) | api, worker | Where PDFs and page PNGs live (the `storage` volume) |
+| `STORAGE_DIR` | `/data/storage` (compose) | api, worker | Where PDFs and page PNGs live (the host folder `data/storage`) |
 | `CLAUDE_RUNNER_URL` | `http://claude:9000` (compose) | api, worker | Where the runner is |
 | `CLAUDE_RUNNER_MAX_REQUEST_MB` | `300` | claude | Largest runner request. *not wired* |
 | `CLAUDE_BIN` | `claude` | claude (`claude_cli` mode) | CLI executable. *not wired* |
@@ -243,16 +247,20 @@ to get in (otherwise "not enrolled"), and their email must be in `OAUTH_WHITELIS
 
 ## Claude login
 
-`./run.sh claude-login` runs `claude auth login` in a one-off container that shares the `claude` service's login volume: open the printed URL, sign in,
-paste the code back. The credentials are stored in the `papergrader_claude-home` volume (mounted at `/home/claude` in `papergrader-claude-runner`), so they survive restarts,
-recreates, rebuilds and updates.
+Claude signs in with credentials from `.env`; the `claude` container stores nothing (no login volume). Set one of:
+
+- `CLAUDE_CODE_OAUTH_TOKEN`: run `./run.sh claude-token` (a one-off container: open the printed URL, sign in, paste the code back), put the token it prints in
+  `.env`, then `./run.sh restart`.
+- `ANTHROPIC_API_KEY`: pay-per-use API key.
 
 | Command | Does |
 |---|---|
-| `./run.sh claude-login` | Interactive sign-in (once) |
-| `./run.sh claude-status` | Shows whether Claude is logged in |
-| `./run.sh claude-logout` | Signs out |
-| `./run.sh claude-token` | Alternative: creates a long-lived token to put in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`, then `./run.sh restart` |
+| `./run.sh claude-token` | Signs in once and prints a long-lived token for `.env` |
+| `./run.sh claude-status` | Shows whether Claude is signed in with what `.env` provides |
+| `claude-login`, `claude-logout` | **Removed.** To sign out, delete the token or key from `.env` and restart |
+
+An install that used `claude-login` has its login in the old `papergrader_claude-home` volume, which cannot be turned into a token: run `claude-token` once
+before [`migrate-volumes`](#moving-from-podman-volumes-to-data) (which keeps that volume until `.env` has a credential).
 
 Or set `ANTHROPIC_API_KEY` in `.env` instead.
 
@@ -400,14 +408,37 @@ Deactivating isn't a thing in the app any more: removing someone from both group
 ### Backups
 
 ```sh
-./run.sh compose exec -T db pg_dump -U grader grader > backup.sql   # all grades, rubrics, the users cache
-./run.sh compose exec -T db pg_dump -U grader lldap > lldap.sql     # the people, passwords (hashed) and group memberships
-podman run --rm -v papergrader_storage:/data -v "$PWD":/out docker.io/library/alpine \
-  tar czf /out/storage.tgz -C /data .                                 # PDFs and page images
+./run.sh backup                     # backups/<time>/db.sql.gz + storage.tar.gz (the whole database, and the uploaded scans)
+./run.sh backup --db-only           # just the database   (--files-only: just the scans)
+./run.sh backup /mnt/usb/2026-12    # into a folder of your choice (must be new or empty)
 ```
 
-(`./run.sh compose exec ... db` uses the service name `db`; the container is `papergrader-database`.) The Claude login is easiest to
-recreate with `./run.sh claude-login` than to back up. Also keep `.env` (all secrets: **`LLDAP_KEY_SEED` must stay the same** or LLDAP can no
+The stack must be running (a backup never starts anything). The folder is private (mode 700) and holds:
+
+- `db.sql.gz`: a `pg_dumpall` of the `papergrader-database` container, so it has the grades **and** the LLDAP people, groups and hashed passwords (same Postgres).
+- `storage.tar.gz`: the uploaded PDFs and page images (`data/storage`), taken **after** the dump so every file the dump refers to is in it, with numeric owners kept.
+
+Both are checked (`gzip -t`, `tar -t`, the dump's closing line) and a failed run deletes its folder. On an install that has not been moved to `./data` yet
+(see [below](#moving-from-podman-volumes-to-data)) the scans are read from the old `papergrader_storage` volume, but the database must be running, so back up
+**after** `migrate-volumes` and `up`. `.env` and `gateway/tls/` are not included: **copy them yourself** (`LLDAP_KEY_SEED` must never change).
+
+**Restore the database** into a fresh cluster (stack down, `data/db` emptied so Postgres makes a new cluster, then only the database up):
+
+```sh
+./run.sh down && podman unshare find data/db -mindepth 1 -delete      # empty it (the folder and its owner stay)
+./run.sh compose up -d db
+gunzip -c backups/<time>/db.sql.gz | podman exec -i papergrader-database psql -U grader -d postgres   # "already exists" for the grader role/database is expected
+```
+
+**Restore the scans** (stack down; this replaces `data/storage`):
+
+```sh
+./run.sh down && podman unshare find data/storage -mindepth 1 -delete
+podman unshare tar --numeric-owner -xpzf backups/<time>/storage.tar.gz -C data/storage
+./run.sh up
+```
+
+There is no Claude login to back up (it is in `.env`). Also keep `.env` (all secrets: **`LLDAP_KEY_SEED` must stay the same** or LLDAP can no
 longer read its stored password hashes) and `gateway/tls/` if you installed your own certificate.
 
 ### Upgrades
@@ -430,40 +461,69 @@ The `api` container runs `alembic upgrade head` on start. Rubric versions and AI
 in LLDAP are untouched.
 
 **The first update from a version that let podman-compose pick container names** (`papergrader_api_1`): `up` first stops and removes those containers
-(the database gets 30 s to flush), then starts the new, descriptively named ones on the same volumes. Nothing in the volumes is touched, so the data is
+(the database gets 30 s to flush), then starts the new, descriptively named ones on the same data. Nothing in it is touched, so the data is
 all still there. If this install used the old password login, `up` also tells you to run `./run.sh migrate`.
 
 ### Reset
 
-`./run.sh down` stops the stack and keeps data. Removing the volumes (`papergrader_dbdata`, `papergrader_storage`, `papergrader_claude-home`,
-`papergrader_caddy_data`) **deletes** the database (grades **and** the LLDAP users), the stored scans, the Claude login and Caddy's state.
-Delete `.env` as well to get new secrets. Neither a reset nor `up` ever re-imports old users: that is only ever `./run.sh migrate`, run by you.
+`./run.sh down` stops the stack and keeps data. Deleting `./data` (`podman unshare rm -rf data`: its files belong to container uids) **deletes** the database
+(grades **and** the LLDAP users), the stored scans and Caddy's state. Delete `.env` as well to get new secrets. Neither a reset nor `up` ever re-imports old users: that is only ever `./run.sh migrate`, run by you.
+
+### Data folders
+
+The database, the uploads and Caddy's state are plain folders next to `run.sh`, bind-mounted into the containers (compose: `./data/db:/var/lib/postgresql/data`,
+`./data/storage:/data/storage`, `./data/caddy:/data`). There are no named volumes, and `claude` and Caddy's autosaved config keep nothing (Claude's credentials
+are in `.env`, Caddy rebuilds its config from the Caddyfile). `run.sh` creates the folders on every run that needs them. The images of LLDAP, Tinyauth and the one-shot Postgres client declare `/data` (or Postgres's data path) as a VOLUME, so those containers get a `tmpfs` there instead (compose `tmpfs:`): nothing creates an anonymous volume, and `podman volume ls` stays empty. (Earlier versions left one unnamed volume behind per recreate, from those two images. They hold nothing you need, but check `podman volume ls` before removing any: do not `podman volume prune` while old `papergrader_*` volumes still exist.) Under **rootless podman** the
+postgres user (uid 999) and the app (uid 1000) are other uids than yours, so `data/db` and `data/storage` are owned by uids from your subuid range:
+`run.sh` sets that up (`podman unshare chown`), and to look inside, copy or delete them you enter the same mapping with `podman unshare` (for example
+`podman unshare ls data/db`). That is also why [`backup`](#backups) dumps the database instead of copying its files. The image builds skip `data/`
+(`.dockerignore`), and git ignores `data/` and `backups/`.
+
+### Moving from podman volumes to `data`
+
+Installs older than this kept everything in podman volumes. **Starting is refused until they are moved**: `./run.sh up` stops with a message when
+`papergrader_dbdata` still exists and `data/db` is empty, because it would otherwise start an empty database beside the real one. The move is one command, run by you:
+
+```sh
+./run.sh claude-token                # first, if the Claude login was in the old claude-home volume: put the token in .env (else that volume is kept)
+./run.sh migrate-volumes
+./run.sh up
+```
+
+`migrate-volumes` needs a terminal. It lists what it will do, then (after you type `yes`) stops the stack and, for `papergrader_dbdata`, `papergrader_storage` and
+`papergrader_caddy_data`, copies the volume into a staging folder with `cp -a` in a one-off container of the Postgres image (already on the machine),
+**checks the copy** (same file names, types, owners and modes, and byte-identical contents) and only then renames it to `data/db`, `data/storage` or `data/caddy`.
+Any failure stops it before anything is deleted. Finally it lists the old volumes (those three, plus `papergrader_caddy_config` and `papergrader_claude-home`,
+which have no replacement) and deletes them only after you type `yes` a second time (the prompt says it deletes). `claude-home` is kept while `.env` has no
+`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. It does not start the stack again. It is safe to run again: a folder that already has files is compared with its volume
+rather than overwritten, and a mismatch (for instance after the stack has run on `data/` since) deletes nothing. `up` and `status` remind you while old volumes exist.
+Podman can only remove a volume, not wipe its blocks: on an SSD or copy-on-write disk the old bytes may linger on the device until overwritten.
 
 ### Self-destruct
 
 `./run.sh self-destruct` removes the grader from the machine for good: **there is no backup and no undo** (take one first, see [Backups](#backups)). It lists what it
 will delete, then needs you to type `permanently delete paper grader and all its data` in a terminal (no flag or pipe replaces that).
 
-- **Podman:** the project's containers, pod, networks and volumes, its images of every version, and the Postgres, LLDAP and Tinyauth images (plus the build
+- **Podman:** the project's containers, pod, networks and any old volumes (see [below](#moving-from-podman-volumes-to-data)), its images of every version, and the Postgres, LLDAP and Tinyauth images (plus the build
   base images in a git checkout). An image another container uses is kept.
-- **Files:** `.env`, certificates, extra-domain files, `backgrounds/`, `.venv` and logs; in a release folder also `run.sh`, `docker-compose.yml` and `.env.example`.
+- **Files:** `.env`, `data/` (the database, uploads and Caddy state), certificates, extra-domain files, `backgrounds/`, `.venv` and logs; in a release folder also `run.sh`, `docker-compose.yml` and `.env.example`.
   The folder itself is removed only if nothing else is in it. A git checkout keeps its source.
-- **Not touched:** podman and podman-compose, podman's build cache (`podman system prune`), and backups or downloads you made.
+- **Not touched:** podman and podman-compose, podman's build cache (`podman system prune`), and your `backups/` and any downloads you made.
 
-It acts on the podman of the user who runs it. If any container, volume or network can't be removed, no files are deleted, so you can fix it and run it again.
+It acts on the podman of the user who runs it. If any container, old volume or network can't be removed, no files are deleted, so you can fix it and run it again.
 
 ## Restarts, reboots and durability
 
-**Your data survives restarts.** Everything that matters lives in three *named volumes*, not inside containers:
+**Your data survives restarts.** Everything that matters lives in folders on the host, not inside containers:
 
-| Volume | Holds | Survives |
+| Folder | Holds | Survives |
 |---|---|---|
-| `papergrader_dbdata` | Postgres: users, exams, rubrics, grades, review history | `restart`, `stop`/`start`, `down`, container recreation, rebuilds, upgrades |
-| `papergrader_storage` | Uploaded PDFs and page images | same |
-| `papergrader_claude-home` | The Claude login | same |
+| `data/db` | Postgres: users, exams, rubrics, grades, review history, and the LLDAP people | `restart`, `stop`/`start`, `down`, container recreation, rebuilds, upgrades |
+| `data/storage` | Uploaded PDFs and page images | same |
+| `data/caddy` | Caddy's state (ACME account and certificates) | same |
 
-They are **deleted** by `./run.sh compose down -v`, and also by `podman volume prune` / `system prune --volumes` while the
-stack is *down* (no container is using them then). Don't run those without a backup. See [Backups](#backups).
+Nothing podman does (`down -v`, `volume prune`, `system prune --volumes`) touches them: only deleting the folders does. See [Backups](#backups) and
+[Data folders](#data-folders).
 
 ### What happens on a restart
 
@@ -480,19 +540,19 @@ stack is *down* (no container is using them then). Don't run those without a bac
   (identified by its container hostname) immediately; any other orphaned job is requeued by the periodic sweep after
   `GRADER_TIMEOUT_SECONDS × GRADER_MAX_ATTEMPTS + 120 s`. Results are saved in a single transaction at the end of a
   grade, so nothing is ever half-written. The interrupted model call is paid for twice.
-- **Claude stays logged in**, because the login is in `claude-home`.
+- **Claude stays signed in**, because the credentials are in `.env`.
 
 What *is* lost: a grade edit typed in a browser but not yet saved, an upload that was in flight, and
 OpenTelemetry metrics not yet flushed.
 
-Durability is not a backup: a failed disk or a deleted volume still loses everything. Back up regularly.
+Durability is not a backup: a failed disk or a deleted `data` folder still loses everything. Back up regularly.
 
 ### Verified, and not
 
 Tested on the real stack (podman 5.8, Postgres 16) with live data:
 
 - Recreating every container on new images, including applying a new migration to a populated database: identical row
-  counts and user fingerprint, all stored files present, a marker file in `claude-home` intact.
+  counts and user fingerprint, all stored files present.
 - Clean stop of the whole stack: Postgres logged a *fast shutdown* and stopped in under a second; the next start needed
   no crash recovery. `web` stops in 0.1 s (it previously took the full grace period and was killed).
 - `SIGKILL` of Postgres in the middle of a stream of committed inserts: it ran crash recovery on restart and every
@@ -544,7 +604,7 @@ the repository yet; see [libraries.md](libraries.md#testing-and-quality).
 
 | Symptom | Cause and fix |
 |---|---|
-| Papers `failed`: "Claude is not logged in…" | Run `./run.sh claude-login`, then *Grade all* on the exam's Papers tab |
+| Papers `failed`: "Claude is not logged in…" | Run `./run.sh claude-token`, put the token in `.env` (`CLAUDE_CODE_OAUTH_TOKEN`), `./run.sh restart`, then *Grade all* on the exam's Papers tab |
 | Banner "Grading isn't ready" on Exams page | Same: not logged in, or `CLAUDE_RUNNER_URL/TOKEN` wrong; the banner shows the reason |
 | "Claude runner rejected CLAUDE_RUNNER_TOKEN" | Token differs between `.env` and the running `claude` container. Recreate it: `./run.sh up` |
 | "Claude runner unreachable" | `papergrader-claude-runner` is down or unhealthy: `./run.sh logs claude` |

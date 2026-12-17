@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-RUN_SH = Path(__file__).resolve().parents[2] / "run.sh"
+RUN_SH = Path(__file__).resolve().parents[2] / "scripts" / "lib" / "domains.sh"  # the file the extra-domain functions live in
 SHIM = r"""
 die() { echo "$*" >&2; exit 1; }
 env_get() { sed -n "s/^$1=//p" .env 2>/dev/null | head -1; }

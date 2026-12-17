@@ -12,8 +12,7 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 
 # The Claude Code release to install: a version number (the release workflow passes the newest one, so a release whose CLI did not change
 # reuses this cached layer and its published digest), or "latest" / "stable". The binary comes straight from Anthropic's release bucket and
-# is checked against the sha256 in that release's manifest. It goes to /usr/local/bin, NOT the user's home: the home is a volume
-# (claude-home) that would hide anything installed there. Auto-update is off: the image is the unit of upgrade.
+# is checked against the sha256 in that release's manifest. It goes to /usr/local/bin, outside the user's home. Auto-update is off: the image is the unit of upgrade.
 # A local build with the default keeps whatever "latest" was when the layer was first built; refresh it with `compose build --no-cache claude`.
 ARG CLAUDE_VERSION=latest
 RUN set -eu; \
@@ -29,8 +28,8 @@ RUN set -eu; \
     claude --version
 ENV DISABLE_AUTOUPDATER=1
 
-# HOME is a persistent volume (compose: claude-home). The login lives in ~/.claude and ~/.claude.json,
-# so the whole home is mounted. The CLI also refuses some modes as root.
+# The home is NOT persistent: Claude signs in with CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY from the environment (./run.sh claude-token).
+# The CLI also refuses some modes as root.
 RUN useradd -m -u 1000 claude
 COPY api/app ./app
 ENV HOME=/home/claude

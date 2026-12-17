@@ -24,7 +24,9 @@ the requirements change; it is idempotent. Python 3.12 is what the images use; n
 ## Everyday commands
 
 `run.sh` is the only entry point, for running the stack and for development alike (`./run.sh --help` lists everything). There is no Makefile and no
-other compose wrapper: `run.sh` adds the project name, the generated extra-domains file and the profiles.
+other compose wrapper: `run.sh` adds the project name, the generated extra-domains file and the profiles. `run.sh` itself only parses the command line and
+dispatches; its functions are one file per job in `scripts/lib/*.sh` (POSIX sh, sourced at the top, copied into release bundles; `scripts/*.sh` are developer tools).
+Because they are sourced, they share run.sh's variables; keep every `name() {` and its closing `}` at column 0 (`api/tests/test_run_sh.py` extracts functions that way).
 
 | Command | Does |
 |---|---|
@@ -33,7 +35,7 @@ other compose wrapper: `run.sh` adds the project name, the generated extra-domai
 | `./run.sh dev test-pg` | The Postgres-only tests against a throwaway container (podman) |
 | `./run.sh dev test-claude` | Live smoke test against the running claude container |
 | `./run.sh dev lint` | Lint the GitHub workflows (actionlint from the `.venv`) |
-| `./run.sh up` / `down` / `restart` | Start (building the images from the checkout), stop and remove containers, restart them (volumes and data are kept) |
+| `./run.sh up` / `down` / `restart` | Start (building the images from the checkout), stop and remove containers, restart them (the data in `./data` is kept) |
 | `./run.sh dev rebuild` | Rebuild the `api`, `worker`, `web` and `claude` images and recreate just those containers (the gateway is not touched: use `restart` after changing domains or the Caddyfile) |
 | `./run.sh status` / `logs [service]` | List containers, follow logs |
 | `./run.sh compose ...` | Any `podman-compose` command for the project (`exec`, `ps`, `build`, ...) |
@@ -90,7 +92,7 @@ unanchored `storage/` also hides the `api/app/storage` Python package, which pas
 | **API tests** | `pytest` on Python 3.12, and `docs/openapi.json` matches the code |
 | **Postgres tests and migrations** | Postgres 16 service: `alembic upgrade head` on an empty database, `alembic check`, then `tests_pg` |
 | **Web** | `npm ci`, unit tests, `astro sync`, type check, build |
-| **Compose and workflows** | `podman-compose config` parses (including the one-shot profiles) and with published images; every container has its `papergrader-<role>` name and the data volumes keep their old names; the stack publishes **exactly one** host port; `run.sh` and `scripts/*.sh` parse; `actionlint` on the workflows |
+| **Compose and workflows** | `podman-compose config` parses (including the one-shot profiles) and with published images; every container has its `papergrader-<role>` name and there are no podman volumes (the data is under `./data`); the stack publishes **exactly one** host port; `run.sh` and `scripts/*.sh` parse; `actionlint` on the workflows |
 | **Image builds** (pull requests only) | Builds the `api`, `web`, `claude` and `gateway` Dockerfiles without pushing, so a broken Dockerfile fails before merge |
 
 `scripts/waf-probe.py` sends realistic API requests (every endpoint: JSON edits with PUT/PATCH/DELETE, rubrics and feedback full of code, 14 to 100 MB multipart uploads, long ID lists, 1800 random session cookies) through the real `(waf)` snippet of `gateway/Caddyfile` in a throwaway container and lists any that are blocked, with the rule id; it also checks that XSS/SQLi in a URL, attack-like names and error text in an HTML response still are. Run it after changing the Caddyfile or the API. It needs podman and the built gateway image.
@@ -153,7 +155,7 @@ Dockerfiles stay in the repository: only CI uses them. A server never builds any
 ```sh
 tar xzf papergrader-v1.0.0.tar.gz && cd papergrader-v1.0.0
 ./run.sh up --domain lan.internal --admin-email me@example.edu   # first run: writes .env and the gateway secrets, makes the certificate, pulls, starts
-./run.sh claude-login                                            # sign Claude in once
+./run.sh claude-token                                            # prints a token for .env (CLAUDE_CODE_OAUTH_TOKEN), then ./run.sh restart
 # then: add <DOMAIN>, auth.<DOMAIN> and lldap.<DOMAIN> to /etc/hosts, open https://<DOMAIN>:5904, sign in as admin (LLDAP_ADMIN_PASSWORD in .env)
 ./run.sh update                                                  # later: the newest release
 ```
