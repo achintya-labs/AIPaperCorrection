@@ -30,6 +30,7 @@ ensure_data_dirs() {
 # An install from before ./data still has its database in a podman volume. Starting now would create an EMPTY database in ./data/db and the
 # volume would be left behind, so refuse until ./run.sh migrate-volumes has moved it.
 legacy_guard() {
+  [ "$PROJECT" = papergrader ] || return 0  # the old volumes belong to the default project
   volume_exists papergrader_dbdata || return 0
   dir_empty data/db || return 0
   die "This install still keeps its database in the podman volume papergrader_dbdata; starting now would create an empty database in ./data/db next to it. Move the data first (once, by hand):  ./run.sh migrate-volumes"

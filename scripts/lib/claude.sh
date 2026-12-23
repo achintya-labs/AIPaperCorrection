@@ -13,12 +13,12 @@ claude_cli() { # claude_cli ONE-OFF-NAME ARGS...
 do_claude() {
   [ "$PUBLISHED" = 1 ] || task "Building the claude image" compose build claude
   case "$1" in
-    claude-status) claude_cli papergrader-claude-status claude claude auth status --text ;;
+    claude-status) claude_cli "$PROJECT-claude-status" claude claude auth status --text ;;
     claude-token)
       step "Claude token"
       info "Follow the prompts: open the printed URL, sign in, paste the code back here. It then prints a long-lived token."
       info "Put it in .env as CLAUDE_CODE_OAUTH_TOKEN=..., then run ./run.sh restart. (Or set ANTHROPIC_API_KEY instead.)"
       echo
-      claude_cli papergrader-claude-token claude claude setup-token ;;
+      claude_cli "$PROJECT-claude-token" claude claude setup-token ;;
   esac
 }

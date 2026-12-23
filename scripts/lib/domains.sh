@@ -72,7 +72,7 @@ render_domains() {
       s=$(slug "$e")
       cat <<YML
   tinyauth-$s:
-    container_name: papergrader-sso-$s
+    container_name: \${PROJECT_NAME:-papergrader}-sso-$s
     image: ghcr.io/tinyauthapp/tinyauth:\${TINYAUTH_VERSION:-v5.2.0}
     environment:
       TINYAUTH_APPURL: https://auth.$e$(port_suffix "$ep")

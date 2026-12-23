@@ -1,7 +1,7 @@
 # Paper Grader. Start it with ./run.sh (never a bare podman-compose: run.sh does the setup, certificates and updates).
 # The project name is fixed here, so the containers and networks have the same names no matter what the folder is called.
 # Every container has a descriptive name (papergrader-<role>); the service names below are what the containers call each other.
-name: papergrader
+name: ${PROJECT_NAME:-papergrader}
 
 # Settings shared by api and worker. Listed explicitly (no env_file) so that Claude credentials in
 # .env reach only the `claude` container.
@@ -35,7 +35,7 @@ x-app-env: &app-env
 
 services:
   db:
-    container_name: papergrader-database
+    container_name: ${PROJECT_NAME:-papergrader}-database
     image: docker.io/library/postgres:16
     environment:
       POSTGRES_USER: grader
@@ -54,7 +54,7 @@ services:
       retries: 10
 
   api:
-    container_name: papergrader-api
+    container_name: ${PROJECT_NAME:-papergrader}-api
     build: ./api
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/api:${PAPERGRADER_TAG:-local}
     environment: *app-env
@@ -86,7 +86,7 @@ services:
   # Grades papers: renders pages, then asks the `claude` service to do the model call.
   # Plain Python image; no Node, no CLI, no Claude credentials.
   worker:
-    container_name: papergrader-worker
+    container_name: ${PROJECT_NAME:-papergrader}-worker
     build: ./api
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/api:${PAPERGRADER_TAG:-local}  # same image as api, different command
     environment: *app-env
@@ -105,7 +105,7 @@ services:
   # Owns the Claude CLI and its credentials (from the environment). Internal network only (no published port).
   # Sign-in: CLAUDE_CODE_OAUTH_TOKEN (./run.sh claude-token) or ANTHROPIC_API_KEY in .env. Nothing is stored in this container.
   claude:
-    container_name: papergrader-claude-runner
+    container_name: ${PROJECT_NAME:-papergrader}-claude-runner
     build:
       context: .
       dockerfile: claude/Dockerfile
@@ -141,7 +141,7 @@ services:
       retries: 5
 
   web:
-    container_name: papergrader-web
+    container_name: ${PROJECT_NAME:-papergrader}-web
     build:
       context: ./web
       args:
@@ -169,7 +169,7 @@ services:
   # Caddy (Coraza WAF + OWASP CRS) -> Tinyauth (login: LDAP users, optional Google) -> web. Users live in LLDAP (Postgres).
   # ---------------------------------------------------------------------------------------------------------------
   caddy:
-    container_name: papergrader-gateway
+    container_name: ${PROJECT_NAME:-papergrader}-gateway
     build:
       context: .
       dockerfile: gateway/Dockerfile
@@ -197,7 +197,7 @@ services:
   # EXTRA_DOMAINS: run.sh writes one more copy of this service per extra domain into docker-compose.domains.yml (tinyauth-<domain>, each
   # named papergrader-sso-<domain>, with its own TINYAUTH_APPURL). Keep them in step: a setting added here belongs in render_domains in run.sh too.
   tinyauth:
-    container_name: papergrader-sso
+    container_name: ${PROJECT_NAME:-papergrader}-sso
     image: ghcr.io/tinyauthapp/tinyauth:${TINYAUTH_VERSION:-v5.2.0}
     environment:
       # AUTH_URL is the portal address people use when it is not DOMAIN:HTTPS_PORT (PUBLIC_PORT in .env; run.sh writes it)
@@ -234,7 +234,7 @@ services:
   # Creates the `lldap` role and database inside the app's Postgres. Idempotent, and a service rather than an init script
   # because /docker-entrypoint-initdb.d only runs on a brand-new data volume, not on an existing install.
   lldap-db-init:
-    container_name: papergrader-directory-db-init
+    container_name: ${PROJECT_NAME:-papergrader}-directory-db-init
     profiles: ["setup"]  # run by ./run.sh up before the services that need it (never a dependency, see tinyauth)
     image: docker.io/library/postgres:16
     restart: "no"
@@ -258,7 +258,7 @@ services:
         [ "$$have_db" = 1 ] || $$P -c "CREATE DATABASE lldap OWNER lldap"
 
   lldap:
-    container_name: papergrader-directory
+    container_name: ${PROJECT_NAME:-papergrader}-directory
     image: docker.io/lldap/lldap:stable
     environment:
       LLDAP_JWT_SECRET: ${LLDAP_JWT_SECRET:-}
@@ -284,7 +284,7 @@ services:
   # One-shot: the read-only account Tinyauth and the app bind with, the two role groups, and the built-in admin as an app admin.
   # It never imports people: moving users from an older install is a manual step (./run.sh migrate-passwords).
   lldap-bootstrap:
-    container_name: papergrader-directory-bootstrap
+    container_name: ${PROJECT_NAME:-papergrader}-directory-bootstrap
     profiles: ["setup"]
     image: docker.io/lldap/lldap:stable
     restart: "no"
@@ -322,7 +322,7 @@ services:
   # MANUAL, never started by `up`: imports the users exported from an older install (./ldap-bootstrap/users.jsonl) into LLDAP.
   # Run it through ./run.sh migrate-passwords. Accounts are created WITHOUT passwords and put in their role group.
   lldap-import:
-    container_name: papergrader-directory-import
+    container_name: ${PROJECT_NAME:-papergrader}-directory-import
     profiles: ["migrate"]
     image: docker.io/lldap/lldap:stable
     restart: "no"

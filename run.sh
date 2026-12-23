@@ -134,10 +134,17 @@ fi
 
 COMPOSE_FILES=""  # becomes "-f docker-compose.yml -f docker-compose.domains.yml" when there are extra domains (render_domains)
 # shellcheck disable=SC2086
-compose() { "$PC" -p papergrader $COMPOSE_FILES "$@"; }
-compose_profile() { p=$1; shift; "$PC" -p papergrader $COMPOSE_FILES --profile "$p" "$@"; }  # the one-shot containers (setup, migrate)
+compose() { "$PC" -p "$PROJECT" $COMPOSE_FILES "$@"; }
+compose_profile() { p=$1; shift; "$PC" -p "$PROJECT" $COMPOSE_FILES --profile "$p" "$@"; }  # the one-shot containers (setup, migrate)
 
 [ -f .env ] || make_env
+
+# PROJECT_NAME (.env, default papergrader): the compose project and the prefix of every container name. A second copy of the stack on the same
+# server (same user) needs its own, plus its own HTTPS_PORT. The default keeps the names of existing installs.
+PROJECT=$(env_get PROJECT_NAME); PROJECT=${PROJECT:-papergrader}
+case "$PROJECT" in [a-z0-9]*) ;; *) die "PROJECT_NAME in .env must start with a lowercase letter or digit (found '$PROJECT')" ;; esac
+case "$PROJECT" in *[!a-z0-9-]*) die "PROJECT_NAME in .env may only hold lowercase letters, digits and - (found '$PROJECT')" ;; esac
+case "$CMD" in up|down|restart|domains|backup|restore) project_guard ;; esac  # not while another folder's stack has this name
 
 upgrade_env
 

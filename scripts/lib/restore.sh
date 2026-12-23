@@ -17,16 +17,16 @@ restore_db() { # restore_db DUMP.gz: empty ./data/db, start a new cluster, load 
   wait_until 90 compose exec -T db psql -h 127.0.0.1 -U grader -d grader -tAc 'select 1' || die "the new database did not start (./run.sh logs database); the dump was not loaded. data/db is empty now: the safety copy is in backups/"
   info "loading the dump"
   rlog=$(mktemp)
-  gunzip -c "$1" | podman exec -i papergrader-database psql -U grader -d postgres > /dev/null 2> "$rlog" || true
+  gunzip -c "$1" | podman exec -i "$PROJECT-database" psql -U grader -d postgres > /dev/null 2> "$rlog" || true
   # a new cluster already has the grader role and database, so those two statements of the dump are expected to fail
   bad=$(grep 'ERROR' "$rlog" | grep -v -E 'role "grader" already exists|database "grader" already exists' || true)
   cat "$rlog" >> "$RUNLOG" 2>/dev/null || true
   rm -f "$rlog"
   [ -z "$bad" ] || { printf '%s\n' "$bad" | head -5 | sed 's/^/      /' >&2; die "the dump loaded with errors (above, more in $RUNLOG). data/db is half-restored: restore again, or use the safety copy in backups/"; }
   # the dump carries the role passwords of the day it was made; .env is the truth for the database password
-  printf "ALTER ROLE grader PASSWORD :'pw';\n" | podman exec -i papergrader-database sh -c 'psql -U grader -d postgres -v pw="$POSTGRES_PASSWORD" -q' > /dev/null || warn "could not set the database password from .env; if the api cannot connect, check DB_PASSWORD"
-  tables=$(podman exec papergrader-database psql -U grader -d grader -tAc "select count(*) from information_schema.tables where table_schema='public'" 2>/dev/null || echo 0)
-  users_db=$(podman exec papergrader-database psql -U grader -d postgres -tAc "select count(*) from pg_database where datname='lldap'" 2>/dev/null || echo 0)
+  printf "ALTER ROLE grader PASSWORD :'pw';\n" | podman exec -i "$PROJECT-database" sh -c 'psql -U grader -d postgres -v pw="$POSTGRES_PASSWORD" -q' > /dev/null || warn "could not set the database password from .env; if the api cannot connect, check DB_PASSWORD"
+  tables=$(podman exec "$PROJECT-database" psql -U grader -d grader -tAc "select count(*) from information_schema.tables where table_schema='public'" 2>/dev/null || echo 0)
+  users_db=$(podman exec "$PROJECT-database" psql -U grader -d postgres -tAc "select count(*) from pg_database where datname='lldap'" 2>/dev/null || echo 0)
   [ "${tables:-0}" -gt 0 ] || die "the restored database has no tables: is this backup empty? Nothing else was changed (safety copy in backups/)"
   ok "database restored ($tables tables in grader; the user directory database is $( [ "${users_db:-0}" = 1 ] && echo present || echo MISSING ))"
 }
@@ -81,7 +81,7 @@ do_restore() {
   : > "$RUNLOG" 2>/dev/null || true
   if [ "$safety" = 1 ]; then
     sdir=backups/before-restore-$(date +%Y%m%d-%H%M%S)
-    if [ "$(podman inspect -f '{{.State.Running}}' papergrader-database 2>/dev/null)" = true ]; then
+    if [ "$(podman inspect -f '{{.State.Running}}' "$PROJECT-database" 2>/dev/null)" = true ]; then
       do_backup "$sdir"
     else
       warn "the database is not running, so there is no safety copy of the database; only the files are copied"

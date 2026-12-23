@@ -14,14 +14,14 @@ backup_fail() { # backup_fail MESSAGE: remove what this run wrote, then die
   die "$1; no backup was made"
 }
 backup_db() {
-  [ "$(podman inspect -f '{{.State.Running}}' papergrader-database 2>/dev/null)" = true ] || {
-    if volume_exists papergrader_dbdata && dir_empty data/db; then
+  [ "$(podman inspect -f '{{.State.Running}}' "$PROJECT-database" 2>/dev/null)" = true ] || {
+    if [ "$PROJECT" = papergrader ] && volume_exists papergrader_dbdata && dir_empty data/db; then
       backup_fail "the database is still in the old podman volume papergrader_dbdata, and nothing is running: run ./run.sh migrate-volumes, then ./run.sh up, then back up"
     fi
     backup_fail "the database is not running (./run.sh status). Start the stack first: ./run.sh up"
   }
   info "dumping the database (pg_dumpall)"
-  ( umask 077; podman exec papergrader-database pg_dumpall -U grader > "$BK_DIR/db.sql" ) || backup_fail "pg_dumpall failed"
+  ( umask 077; podman exec "$PROJECT-database" pg_dumpall -U grader > "$BK_DIR/db.sql" ) || backup_fail "pg_dumpall failed"
   tail -n 10 "$BK_DIR/db.sql" | grep -q "PostgreSQL database cluster dump complete" || backup_fail "the dump looks incomplete"
   ( umask 077; gzip -c "$BK_DIR/db.sql" > "$BK_DIR/db.sql.gz" ) || backup_fail "could not compress the dump"
   rm -f "$BK_DIR/db.sql"
@@ -34,7 +34,7 @@ backup_files() {
     info "archiving data/storage"
     # as the container's root (rootless podman): the files belong to uid 1000 of the container, which this user cannot always read
     as_ctr_root tar --numeric-owner -czf "$BK_ABS/storage.tar.gz" -C data/storage . || rc=$?
-  elif volume_exists papergrader_storage; then
+  elif [ "$PROJECT" = papergrader ] && volume_exists papergrader_storage; then
     # an install that has not been moved to ./data yet: the scans are still in the old volume, and data/storage is empty
     info "data/storage is empty; archiving the old podman volume papergrader_storage (read-only)"
     podman run --rm --entrypoint sh -v papergrader_storage:/from:ro "$MIGRATE_IMAGE" -c 'tar --numeric-owner -czf - -C /from .' > "$BK_DIR/storage.tar.gz" || rc=$?

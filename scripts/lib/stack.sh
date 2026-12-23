@@ -6,6 +6,23 @@
 # (papergrader_<service>_1). Those must be gone BEFORE anything is started: an old database container and a new one must never run on the
 # same data volume, and an old gateway would still hold the published port. They are stopped gracefully (the database gets time to flush)
 # and removed; the data is untouched.
+# Two checkouts with the same PROJECT_NAME share container names, so `up` would replace the other one's containers (and `down`, `restart`,
+# `restore` would stop or overwrite them). The containers of project PROJECT must be bind-mounted from THIS checkout's ./data; if the api or
+# database container exists and mounts another folder, it belongs to a different checkout: refuse before anything is pulled or touched.
+project_guard() {
+  here=$(pwd -P)
+  for pair in api:/data/storage database:/var/lib/postgresql/data; do
+    c="$PROJECT-${pair%%:*}"; dest=${pair#*:}
+    podman container exists "$c" 2>/dev/null || continue
+    src=$(podman inspect -f "{{range .Mounts}}{{if eq .Destination \"$dest\"}}{{.Source}}{{end}}{{end}}" "$c" 2>/dev/null || true)
+    [ -n "$src" ] || continue
+    case "$src" in
+      "$here"/data/*) ;;
+      */data/*) die "A stack named '$PROJECT' is already on this server and belongs to another folder (${src%/data/*}). Two copies must not share a name: give this one its own, with its own HTTPS_PORT, in .env (PROJECT_NAME=...) before ./run.sh $CMD. Nothing was pulled, stopped or started." ;;
+    esac
+  done
+}
+
 retire_legacy_stop() { for c in $LEGACY; do podman stop -t 30 "$c" || true; done; }
 
 retire_legacy_rm() {
@@ -15,6 +32,7 @@ retire_legacy_rm() {
 
 retire_legacy_containers() {
   LEGACY=""
+  [ "$PROJECT" = papergrader ] || return 0  # only the default project ever had the old names
   for svc in caddy proxy web worker api claude tinyauth lldap lldap-db-init lldap-bootstrap lldap-import db; do
     podman container exists "papergrader_${svc}_1" 2>/dev/null && LEGACY="$LEGACY papergrader_${svc}_1"
   done
@@ -128,7 +146,7 @@ make_gateway_cert() {
 # services start and run with --rm so nothing is left over for them to depend on. A service that depends on a finished one-shot
 # can't be restarted by Podman after a reboot ("dependencies ... are not running: container state improper").
 sso_setup() {
-  podman rm -f papergrader-directory-db-init papergrader-directory-bootstrap >/dev/null 2>&1 || true  # leftovers of an interrupted run
+  podman rm -f "$PROJECT-directory-db-init" "$PROJECT-directory-bootstrap" >/dev/null 2>&1 || true  # leftovers of an interrupted run
   task "Database" db_up
   task "Directory database" compose_profile setup run --rm -T --no-deps lldap-db-init
   task "Directory service" directory_up
@@ -148,8 +166,8 @@ sso_setup() {
 do_down() {
   retire_legacy_containers
   step "Stopping"
-  for c in papergrader-directory-db-init papergrader-directory-bootstrap papergrader-directory-import \
-           $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep '^papergrader-sso-' || true); do
+  for c in "$PROJECT-directory-db-init" "$PROJECT-directory-bootstrap" "$PROJECT-directory-import" \
+           $(podman ps -a --format '{{.Names}}' 2>/dev/null | grep "^$PROJECT-sso-" || true); do
     if podman container exists "$c" 2>/dev/null; then
       podman rm -f "$c" >/dev/null 2>&1 || warn "could not remove $c"
     fi
