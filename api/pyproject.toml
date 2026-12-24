@@ -16,7 +16,7 @@ dependencies = [
     "httpx==0.28.*",
     "ldap3==2.9.*",
     "tenacity==9.*",
-    "structlog==25.*",
+    "structlog==26.*",
     "pillow==13.*",
     "opencv-python-headless==4.*",
     "opentelemetry-sdk==1.*",
