@@ -16,7 +16,7 @@ jobs:
     name: API tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -68,7 +68,7 @@ jobs:
     env:
       PG_TEST_URL: postgresql+psycopg://postgres:ci@localhost:5432/grader_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -93,7 +93,7 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
@@ -123,7 +123,7 @@ jobs:
     name: Compose and workflows
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install podman-compose
         run: pipx install podman-compose
       - name: docker-compose.yml parses, locally built and with published images
@@ -160,7 +160,7 @@ jobs:
           - { image: claude, context: ., file: ./claude/Dockerfile }
           - { image: gateway, context: ., file: ./gateway/Dockerfile }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
