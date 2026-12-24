@@ -12,7 +12,7 @@ dependencies = [
     "pydantic-settings==2.16.*",
     "python-multipart>=0.0.20",
     "pypdfium2==5.*",
-    "reportlab==4.*",
+    "reportlab==5.*",
     "httpx==0.28.*",
     "ldap3==2.9.*",
     "tenacity==9.*",
