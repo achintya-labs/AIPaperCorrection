@@ -42,11 +42,11 @@ def parse(data: bytes) -> Worksheet:
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise WorksheetError("The worksheet is not a UTF-8 CSV file")
+        raise WorksheetError("The worksheet is not a UTF-8 CSV file") from None
     try:
         table = [r for r in csv.reader(io.StringIO(text, newline=""), strict=True) if r]
     except csv.Error as e:
-        raise WorksheetError(f"The worksheet is not a valid CSV file: {e}")
+        raise WorksheetError(f"The worksheet is not a valid CSV file: {e}") from e
     if not table:
         raise WorksheetError("The worksheet is empty")
     columns = table[0]

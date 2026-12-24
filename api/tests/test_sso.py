@@ -166,7 +166,7 @@ def test_ldap_errors_become_directory_errors():
 
 
 def test_export_users_for_lldap(tmp_path):
-    import json
+
     from app.export_ldap_users import ldap_id, user_docs
     users = [
         User(id=1, email="Ann.Lee@x.io", name="Ann Lee", role=Role.admin),
@@ -184,6 +184,7 @@ def test_export_reads_only_old_columns_and_survives_a_missing_table(tmp_path):
     """The export runs before the api has migrated the database, so it must work on the PRE-0009 schema."""
     from sqlalchemy import create_engine, text
     from sqlalchemy.orm import sessionmaker
+
     from app.export_ldap_users import load_users, user_docs
 
     eng = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
@@ -211,7 +212,15 @@ def test_export_skips_the_user_who_is_the_builtin_admin(monkeypatch):
 def test_a_directory_email_that_equals_another_cache_row_merges_instead_of_failing(sso):
     """The bug: LDAP's `admin` got the email of a stale migrated row, and the unique email made /auth/users a 500."""
     client, d = sso
-    from app.models import Grade, GradeStatus, Question, Rubric, Student, Submission, submission_tas
+    from app.models import (
+        Grade,
+        GradeStatus,
+        Question,
+        Rubric,
+        Student,
+        Submission,
+        submission_tas,
+    )
     with TestSession() as s:
         old = User(email="boss@localhost", name="Old Boss", role=Role.admin, ldap_uid="admin2")
         cur = User(email="boss@example.com", name="Boss", role=Role.admin, ldap_uid="boss")
@@ -224,7 +233,7 @@ def test_a_directory_email_that_equals_another_cache_row_merges_instead_of_faili
         s.execute(submission_tas.insert().values(submission_id=sub.id, user_id=old.id))
         s.add(Grade(submission_id=sub.id, question_id=q.id, ai_score=1, status=GradeStatus.reviewed, reviewed_by=old.id))
         s.commit()
-        old_id, cur_id, sub_id = old.id, cur.id, sub.id
+        old_id, cur_id = old.id, cur.id
     d.add("boss@localhost", Role.admin, "Boss", uid="boss")  # the directory now says: uid boss has the OLD row's email
     r = client.get("/auth/me", headers=as_(client, "boss@localhost"))
     assert r.status_code == 200 and r.json()["id"] == cur_id
@@ -315,7 +324,6 @@ def test_ldap_find_uid_matches_the_uid_and_escapes_the_filter(ldap_dir):
 
 
 def test_directory_does_not_list_two_people_with_one_email(ldap_dir):
-    import ldap3
     base = ldap_dir._connect
 
     def with_twin():
@@ -328,8 +336,9 @@ def test_directory_does_not_list_two_people_with_one_email(ldap_dir):
 
 
 def test_other_users_names_follow_the_directory_in_the_background(sso, monkeypatch):
-    from app.auth import sso as sso_mod
     from sqlalchemy import select
+
+    from app.auth import sso as sso_mod
     c, d = sso
     monkeypatch.setattr(sso_mod, "_last_sync", float("-inf"))
     assert c.get("/auth/me", headers={"X-Test-Email": "admin@x.io"}).status_code == 200  # first sync

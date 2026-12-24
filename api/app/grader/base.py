@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import ClassVar
+from typing import ClassVar, NoReturn
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -133,7 +133,7 @@ class GraderError(Exception):
 def check_result(result: GradingResult, rubric: RubricSpec, n_pages: int) -> None:
     """Provider-independent sanity checks on a grading result. Raises retryable GraderError."""
 
-    def fail(msg: str):
+    def fail(msg: str) -> NoReturn:
         raise GraderError(msg, retryable=True)
 
     page_nums = sorted(p.page for p in result.pages)
@@ -168,7 +168,7 @@ def check_split_result(
 ) -> None:
     """Validate proposed PDF split boundaries. Raises retryable GraderError."""
 
-    def fail(msg: str):
+    def fail(msg: str) -> NoReturn:
         raise GraderError(msg, retryable=True)
 
     if not result.splits:

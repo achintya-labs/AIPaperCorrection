@@ -7,8 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ./run.sh compose exec -T api python - <<'PY'
-import sys, time
-import fitz
+import io, sys, time
+from PIL import Image, ImageDraw
 from app.config import get_settings
 from app.grader import get_provider
 from app.grader.base import PageImage, QuestionSpec, RubricSpec
@@ -23,10 +23,11 @@ if not st.get("ready"):
     print("FAIL: Claude is not ready. Set CLAUDE_CODE_OAUTH_TOKEN (./run.sh claude-token) or ANTHROPIC_API_KEY.", file=sys.stderr)
     sys.exit(1)
 
-doc = fitz.open()
-page = doc.new_page(width=400, height=200)
-page.insert_text((30, 50), "Roll No: 1001\nName: Test Student\nQ1: 2 + 2 = 4", fontsize=14)
-png = page.get_pixmap(dpi=100).tobytes("png")
+img = Image.new("RGB", (556, 278), "white")
+ImageDraw.Draw(img).multiline_text((40, 60), "Roll No: 1001\nName: Test Student\nQ1: 2 + 2 = 4", fill="black", font_size=20)
+buf = io.BytesIO()
+img.save(buf, "PNG")
+png = buf.getvalue()
 pages = [PageImage(index=1, png=png)]
 
 split_model = s.claude_split_model or s.claude_model

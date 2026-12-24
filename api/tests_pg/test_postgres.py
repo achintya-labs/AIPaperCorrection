@@ -7,7 +7,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, select
 
 from app.auth.directory import DirUser, get_directory
 from app.auth.identity import Identity, get_identity
@@ -15,8 +15,19 @@ from app.db import SessionLocal, engine
 from app.jobs import queue
 from app.main import app
 from app.models import (
-    Exam, Grade, GradeStatus, GradingRun, Page, Question, Role, Rubric, Student, Submission,
-    SubmissionStatus, User, submission_tas,
+    Exam,
+    Grade,
+    GradeStatus,
+    GradingRun,
+    Page,
+    Question,
+    Role,
+    Rubric,
+    Student,
+    Submission,
+    SubmissionStatus,
+    User,
+    submission_tas,
 )
 from app.storage import LocalStorage, get_storage
 

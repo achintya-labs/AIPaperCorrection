@@ -8,8 +8,8 @@ updates:
   - package-ecosystem: npm
     directory: /web
     schedule: { interval: weekly }
-  - package-ecosystem: pip
-    directories: [/api, /claude, /]
+  - package-ecosystem: uv   # uv.lock; regenerate the exported requirements.txt files (scripts/export-requirements.sh) on the PR
+    directory: /
     schedule: { interval: weekly }
   - package-ecosystem: docker
     directories: [/api, /web, /claude]

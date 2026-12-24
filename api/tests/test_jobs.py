@@ -22,8 +22,8 @@ from app.models import (
 )
 from app.storage import LocalStorage
 from tests.support import TestSession, client, engine, login  # noqa: F401  (fixture reuse)
-from tests.test_import import make_pdf
 from tests.test_exams_scoping import make_exam
+from tests.test_import import make_pdf
 
 SETTINGS = Settings(claude_model="default-model", render_dpi=50)
 
@@ -323,6 +323,7 @@ def test_bulk_delete(client, storage):
 def test_export_zip_filters(client, storage):
     import io
     import zipfile
+
     from app.main import app
     from app.storage import get_storage
     app.dependency_overrides[get_storage] = lambda: storage

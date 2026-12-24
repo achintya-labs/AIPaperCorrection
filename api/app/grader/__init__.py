@@ -3,7 +3,12 @@ from collections.abc import Callable
 from app.config import Settings, get_settings
 from app.grader.anthropic_api import AnthropicApiProvider
 from app.grader.base import GraderError, GraderProvider
-from app.grader.claude_cli import GRADER_SYSTEM_PROMPT, ClaudeCliProvider, LocalExecutor, RemoteExecutor
+from app.grader.claude_cli import (
+    GRADER_SYSTEM_PROMPT,
+    ClaudeCliProvider,
+    LocalExecutor,
+    RemoteExecutor,
+)
 from app.grader.fake import FakeProvider
 
 __all__ = ["GraderError", "GraderProvider", "get_provider", "PROVIDERS"]
@@ -36,4 +41,4 @@ def get_provider(settings: Settings | None = None) -> GraderProvider:
     try:
         return PROVIDERS[s.grader_provider](s)
     except KeyError:
-        raise ValueError(f"Unknown GRADER_PROVIDER {s.grader_provider!r}; options: {sorted(PROVIDERS)}")
+        raise ValueError(f"Unknown GRADER_PROVIDER {s.grader_provider!r}; options: {sorted(PROVIDERS)}") from None

@@ -4,13 +4,20 @@ import sys
 
 import httpx
 import pytest
+import respx
 from fastapi.testclient import TestClient
+from tenacity import wait_none
 
 from app.claude_runner import create_app
 from app.config import Settings
 from app.grader import get_provider
-from app.grader.base import GraderError, PageImage, QuestionSpec, RubricSpec
-from app.grader.claude_cli import ClaudeCliProvider, LocalExecutor, RemoteExecutor
+from app.grader.base import GraderError
+from app.grader.claude_cli import (
+    ClaudeCliProvider,
+    ExecTimeout,
+    LocalExecutor,
+    RemoteExecutor,
+)
 from app.grader.fake import FakeProvider
 from tests.support import client, login  # noqa: F401  (fixture reuse)
 from tests.test_grader import FAKE_CLAUDE, PAGES, RUBRIC, _real_pages
@@ -126,6 +133,17 @@ def test_request_size_limit(tmp_path, monkeypatch):
     assert r.status_code == 413
 
 
+def test_upload_parts_over_starlette_default_part_size_are_accepted(runner):
+    """Starlette 1.x caps non-file form fields at 1 MB per part; file parts (the page images) are not capped, only by max_request_mb."""
+    r = runner.http.post(
+        "/run",
+        headers=runner.auth,
+        data={"model": "m", "prompt": "p" * 50_000},
+        files=[("files", ("page-1.png", b"x" * (3 * 1024 * 1024)))],
+    )
+    assert r.status_code == 200, r.text
+
+
 def test_timeout_maps_to_504_and_grader_error(runner):
     runner.mode("sleep")
     r = runner.http.post(
@@ -148,6 +166,7 @@ def test_wrong_token_and_unreachable_runner(runner):
     with pytest.raises(GraderError, match="rejected CLAUDE_RUNNER_TOKEN"):
         ClaudeCliProvider(executor=runner.remote("wrong")).grade(PAGES, RUBRIC, "m")
     dead = RemoteExecutor("http://127.0.0.1:9", TOKEN, client=httpx.Client())
+    dead.retry_wait = wait_none()
     with pytest.raises(GraderError, match="unreachable"):
         ClaudeCliProvider(executor=dead).grade(PAGES, RUBRIC, "m")
 
@@ -216,14 +235,61 @@ def test_grader_status_endpoint(client, monkeypatch):
     assert client.get("/grader/status").status_code == 403
 
 
-def test_the_runner_imports_without_pymupdf():
-    """The `claude` container installs only the runner's few dependencies, not PyMuPDF (the worker builds the
-    contact sheets). A top-level `import fitz` anywhere the runner imports crashed that container at start-up."""
+def test_the_runner_imports_without_pdf_libraries():
+    """The `claude` container installs only the runner's few dependencies, not the PDF/image libraries (the worker
+    builds the contact sheets). A top-level import of pypdfium2, reportlab or PIL anywhere the runner imports crashed
+    that container at start-up."""
     import subprocess
     from pathlib import Path
 
     api_dir = Path(__file__).resolve().parent.parent
-    code = "import sys; sys.modules['fitz'] = None; import app.claude_runner, app.grader.claude_cli, app.grader.base"
+    blocked = "('pypdfium2', 'pypdfium2_raw', 'reportlab', 'PIL')"
+    code = f"import sys; sys.modules.update(dict.fromkeys({blocked})); import app.claude_runner, app.grader.claude_cli, app.grader.base"
     r = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(api_dir)!r}); {code}"],
                        capture_output=True, text=True, env={"CLAUDE_RUNNER_TOKEN": "t"})
     assert r.returncode == 0, r.stderr
+
+
+# --- the runner client's retry and error mapping, against a mocked HTTP layer (respx) ---
+
+def _executor() -> RemoteExecutor:
+    ex = RemoteExecutor("http://runner", TOKEN, client=httpx.Client())
+    ex.retry_wait = wait_none()  # no real sleeping in tests
+    return ex
+
+
+@respx.mock
+def test_connect_error_is_retried_then_succeeds():
+    route = respx.get("http://runner/status").mock(
+        side_effect=[httpx.ConnectError("refused"), httpx.Response(200, json={"ready": True})]
+    )
+    assert _executor()._request("GET", "/status", timeout=5).json() == {"ready": True}
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_persistent_connect_error_gives_up_after_three_attempts():
+    route = respx.post("http://runner/run").mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(GraderError, match="unreachable"):
+        _executor()._request("POST", "/run", timeout=5)
+    assert route.call_count == 3
+
+
+@respx.mock
+def test_timeout_is_not_retried():
+    route = respx.post("http://runner/run").mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(ExecTimeout):
+        _executor()._request("POST", "/run", timeout=5)
+    assert route.call_count == 1
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "status, exc, match",
+    [(401, GraderError, "rejected CLAUDE_RUNNER_TOKEN"), (504, ExecTimeout, "timed out"), (500, GraderError, "error 500")],
+)
+def test_status_codes_map_to_errors_without_retry(status, exc, match):
+    route = respx.post("http://runner/run").mock(return_value=httpx.Response(status, text="nope"))
+    with pytest.raises(exc, match=match):
+        _executor()._request("POST", "/run", timeout=5)
+    assert route.call_count == 1

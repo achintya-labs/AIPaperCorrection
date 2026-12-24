@@ -5,10 +5,20 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.auth import current_user, require_permission
 from app import deletion, pdf
+from app.auth import current_user, require_permission
 from app.db import get_db
-from app.models import Exam, Grade, Question, Role, Rubric, SplitJob, Submission, User, submission_tas
+from app.models import (
+    Exam,
+    Grade,
+    Question,
+    Role,
+    Rubric,
+    SplitJob,
+    Submission,
+    User,
+    submission_tas,
+)
 from app.permissions import Permission
 from app.storage import Storage, get_storage
 
@@ -202,7 +212,7 @@ def list_rubric_versions(exam_id: int, user: User = Depends(current_user), db: S
             .join(Grade, Grade.question_id == Question.id)
             .where(Question.rubric_id.in_([r.id for r in rubrics]))
             .group_by(Question.rubric_id)
-        ).all()
+        ).tuples().all()
     )
     return [
         RubricVersionOut(

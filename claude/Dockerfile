@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
 COPY claude/requirements.txt .
-RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip pip install --require-hashes -r requirements.txt
 
 # The Claude Code release to install: a version number (the release workflow passes the newest one, so a release whose CLI did not change
 # reuses this cached layer and its published digest), or "latest" / "stable". The binary comes straight from Anthropic's release bucket and

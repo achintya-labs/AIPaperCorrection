@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { MAX_ZOOM, MIN_ZOOM, anchoredScroll, capScale, clampZoom, pinchZoom, wheelZoom } from "../lib/pdfZoom";
+import { MIN_ZOOM, anchoredScroll, capScale, clampZoom, pinchZoom, wheelZoom } from "../lib/pdfZoom";
 
 // The scan, one page at a time, drawn from the original PDF with PDF.js (loaded on demand, so it is only fetched on the review screen).
 // Zoom is relative to "fit the pane's width". The page is resized at once with CSS and redrawn sharply a moment later, into a hidden

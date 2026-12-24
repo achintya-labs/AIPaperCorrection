@@ -5,13 +5,12 @@ assignments reference it by id: rows are matched by LDAP uid, else by case-insen
 their id and their work), and created, renamed, re-roled or deactivated to follow the directory.
 """
 
-from collections.abc import Callable
-
-from fastapi import HTTPException, status
 import logging
 import threading
 import time
+from collections.abc import Callable
 
+from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -31,7 +30,10 @@ UidExists = Callable[[str], bool]
 
 def _gone(other: User, uid_exists: UidExists | None) -> bool:
     """True when `other` was linked to an LDAP person who has since left the directory: a stale row. Unknown (no `uid_exists`) counts as not gone."""
-    return bool(other.ldap_uid) and uid_exists is not None and not uid_exists(other.ldap_uid)
+    uid = other.ldap_uid
+    if not uid or uid_exists is None:
+        return False
+    return not uid_exists(uid)
 
 
 def _adoptable(other: User, uid_exists: UidExists | None) -> bool:

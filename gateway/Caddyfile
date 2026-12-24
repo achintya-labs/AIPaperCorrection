@@ -31,7 +31,8 @@
 			# (rubrics, TA feedback) and uploads scans of up to MAX_UPLOAD_MB. CRS's defaults block all of that, so each item below
 			# lets exactly one thing through; everything else (URLs, headers, other fields) is still inspected in full. ---
 			# CRS 911100 only allows GET HEAD POST OPTIONS. The variable must be set BEFORE the rule files below read it.
-			SecAction "id:10030,phase:1,nolog,pass,t:none,setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'"
+			# Since CRS 4.2x each method is wrapped in pipes (|GET|): the old space-separated list made every request fail 911100.
+			SecAction "id:10030,phase:1,nolog,pass,t:none,setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |OPTIONS| |PUT| |PATCH| |DELETE|'"
 			Include @owasp_crs/*.conf
 			SecRuleEngine On
 			# False positives: LLDAP's GraphQL query text (e.g. $filters, user( trips SQLi rules.

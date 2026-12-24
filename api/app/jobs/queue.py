@@ -5,15 +5,20 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-log = logging.getLogger("worker.queue")
-
+import structlog
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, selectinload
 
-from app import pdf
+from app import pdf, telemetry
 from app.config import Settings
-from app.db import is_sqlite
-from app.grader.base import GraderProvider, PageImage, QuestionSpec, RubricSpec, apply_roster
+from app.db import is_sqlite, rowcount
+from app.grader.base import (
+    GraderProvider,
+    PageImage,
+    QuestionSpec,
+    RubricSpec,
+    apply_roster,
+)
 from app.models import (
     Exam,
     Grade,
@@ -28,6 +33,8 @@ from app.models import (
     SubmissionStatus,
 )
 from app.storage import Storage
+
+log = logging.getLogger("worker.queue")
 
 
 def utcnow() -> datetime:
@@ -47,7 +54,7 @@ def _claim_sqlite(db: Session, model, queued, taken, worker_id: str | None):
             .values(status=taken, claimed_at=utcnow(), claimed_by=worker_id, error=None)
         )
         db.commit()
-        if won.rowcount == 1:
+        if rowcount(won) == 1:
             return db.get(model, cand, populate_existing=True)
     return None
 
@@ -74,6 +81,26 @@ def claim_next(db: Session, worker_id: str | None = None) -> Submission | None:
     return sub
 
 
+def _claim_id(db: Session, model, row_id: int, queued, taken, worker_id: str | None):
+    """Take ONE named job (what a Procrastinate task does): the conditional UPDATE re-checks the status, so a job that was
+    already taken, finished, deleted or requeued meanwhile is simply not claimed (None) and the task has nothing to do."""
+    won = db.execute(
+        update(model)
+        .where(model.id == row_id, model.status == queued)
+        .values(status=taken, claimed_at=utcnow(), claimed_by=worker_id, error=None)
+    )
+    db.commit()
+    return db.get(model, row_id, populate_existing=True) if rowcount(won) == 1 else None
+
+
+def claim_submission(db: Session, submission_id: int, worker_id: str | None = None) -> Submission | None:
+    return _claim_id(db, Submission, submission_id, SubmissionStatus.queued, SubmissionStatus.grading, worker_id)
+
+
+def claim_split_job(db: Session, job_id: int, worker_id: str | None = None) -> SplitJob | None:
+    return _claim_id(db, SplitJob, job_id, SplitJobStatus.queued, SplitJobStatus.processing, worker_id)
+
+
 def recover_stale(db: Session, older_than: timedelta) -> int:
     """Requeue jobs whose worker died mid-grading or mid-splitting."""
     cutoff = utcnow() - older_than
@@ -93,7 +120,7 @@ def recover_stale(db: Session, older_than: timedelta) -> int:
         .values(regrade_status="queued", regrade_claimed_at=None, regrade_claimed_by=None)
     )
     db.commit()
-    return r1.rowcount + r2.rowcount + r3.rowcount
+    return rowcount(r1) + rowcount(r2) + rowcount(r3)
 
 
 def recover_own(db: Session, worker_id: str) -> int:
@@ -119,7 +146,7 @@ def recover_own(db: Session, worker_id: str) -> int:
         .values(regrade_status="queued", regrade_claimed_at=None, regrade_claimed_by=None)
     )
     db.commit()
-    return r1.rowcount + r2.rowcount + r3.rowcount
+    return rowcount(r1) + rowcount(r2) + rowcount(r3)
 
 
 def _rubric_for(db: Session, sub: Submission) -> Rubric | None:
@@ -144,8 +171,25 @@ def _fail(db: Session, sub: Submission, settings: Settings, provider: GraderProv
     db.commit()
 
 
+def for_grader(images: list[PageImage], settings: Settings) -> list[PageImage]:
+    """The pages as sent to the model: cleaned up when IMAGE_PREPROCESS is on, else the very same objects. Stored images stay as rendered."""
+    if not settings.image_preprocess:
+        return images
+    from app.pdf.preprocess import preprocess_page
+
+    return [PageImage(index=i.index, png=preprocess_page(i.png, max_edge=settings.image_max_edge)) for i in images]
+
+
 def process(db: Session, sub: Submission, provider: GraderProvider, storage: Storage, settings: Settings) -> None:
     """Render, grade and persist one claimed submission. Never raises; failures mark it `failed`."""
+    # job_id is the submission id here (a queued submission is the job); log lines from this thread carry these until it ends
+    with structlog.contextvars.bound_contextvars(job_id=sub.id, submission_id=sub.id, exam_id=sub.exam_id), telemetry.job_span(
+        "grade_submission", job_id=sub.id, submission_id=sub.id, exam_id=sub.exam_id
+    ):
+        _process(db, sub, provider, storage, settings)
+
+
+def _process(db: Session, sub: Submission, provider: GraderProvider, storage: Storage, settings: Settings) -> None:
     exam = db.get(Exam, sub.exam_id)
     model = (exam.model_override if exam else None) or settings.claude_model
     try:
@@ -174,7 +218,7 @@ def process(db: Session, sub: Submission, provider: GraderProvider, storage: Sto
         # Don't sit in an open transaction for the minutes the model call can take.
         db.rollback()
 
-        outcome = provider.grade(images, spec, model)
+        outcome = provider.grade(for_grader(images, settings), spec, model)
     except Exception as e:  # GraderError, PdfError, storage errors, ...
         return _fail(db, sub, settings, provider, model, str(e) or type(e).__name__)
 
@@ -283,7 +327,9 @@ def _heartbeat(db: Session, job_id: int, claimed_by: str | None, every: float = 
 
 def process_split(db: Session, job: SplitJob, provider: GraderProvider, storage: Storage, settings: Settings) -> None:
     """Render pages and run Claude auto-split for one claimed SplitJob. Never raises."""
-    with _heartbeat(db, job.id, job.claimed_by):
+    with structlog.contextvars.bound_contextvars(job_id=job.id, exam_id=job.exam_id), telemetry.job_span(
+        "split_pdf", job_id=job.id, exam_id=job.exam_id
+    ), _heartbeat(db, job.id, job.claimed_by):
         _process_split(db, job, provider, storage, settings)
 
 
@@ -322,11 +368,12 @@ def _process_split(db: Session, job: SplitJob, provider: GraderProvider, storage
         db.commit()
 
 
-def _claim_one_regrade(db: Session, worker_id: str | None) -> Grade | None:
-    """Atomically take the oldest queued single-question re-evaluation."""
-    if is_sqlite(db.get_bind()):
+def _claim_one_regrade(db: Session, worker_id: str | None, submission_id: int | None = None) -> Grade | None:
+    """Atomically take the oldest queued single-question re-evaluation (of one paper, when named)."""
+    if is_sqlite(db.get_bind()) or submission_id is not None:  # conditional UPDATE: correct on Postgres too (row lock, re-checked)
         for _ in range(5):
-            cand = db.scalar(select(Grade.id).where(Grade.regrade_status == "queued").order_by(Grade.id).limit(1))
+            cond = [Grade.regrade_status == "queued"] + ([Grade.submission_id == submission_id] if submission_id is not None else [])
+            cand = db.scalar(select(Grade.id).where(*cond).order_by(Grade.id).limit(1))
             if cand is None:
                 return None
             won = db.execute(
@@ -335,7 +382,7 @@ def _claim_one_regrade(db: Session, worker_id: str | None) -> Grade | None:
                 .values(regrade_status="processing", regrade_claimed_at=utcnow(), regrade_claimed_by=worker_id, regrade_error=None)
             )
             db.commit()
-            if won.rowcount == 1:
+            if rowcount(won) == 1:
                 return db.get(Grade, cand, populate_existing=True)
         return None
     g = db.scalar(
@@ -351,10 +398,11 @@ def _claim_one_regrade(db: Session, worker_id: str | None) -> Grade | None:
     return g
 
 
-def claim_next_regrade(db: Session, worker_id: str | None = None) -> list[Grade]:
-    """Atomically take the oldest queued re-evaluation plus every other queued one of the same paper on the same rubric
-    version, so a bulk re-evaluation sends each paper's pages to the model once, not once per question."""
-    first = _claim_one_regrade(db, worker_id)
+def claim_next_regrade(db: Session, worker_id: str | None = None, submission_id: int | None = None) -> list[Grade]:
+    """Atomically take the oldest queued re-evaluation (of the named paper, for a Procrastinate task) plus every other queued one
+    of the same paper on the same rubric version, so a bulk re-evaluation sends each paper's pages to the model once, not once
+    per question."""
+    first = _claim_one_regrade(db, worker_id, submission_id)
     if first is None:
         return []
     claimed = [first]
@@ -374,8 +422,10 @@ def claim_next_regrade(db: Session, worker_id: str | None = None) -> list[Grade]
             .values(regrade_status="processing", regrade_claimed_at=utcnow(), regrade_claimed_by=worker_id, regrade_error=None)
         )
         db.commit()
-        if won.rowcount == 1:
-            claimed.append(db.get(Grade, gid, populate_existing=True))
+        if rowcount(won) == 1:
+            g = db.get(Grade, gid, populate_existing=True)
+            if g is not None:
+                claimed.append(g)
     return claimed
 
 
@@ -401,6 +451,13 @@ def process_regrade(db: Session, grades: list[Grade], provider: GraderProvider, 
     """Evaluate the given questions of ONE paper again in a single model call (all on the same rubric version, named by the
     jobs; each question is matched by number there). Only the pages the full evaluation found those questions on are sent,
     each once. Never raises; failures leave the grades as they were."""
+    with structlog.contextvars.bound_contextvars(job_id=grades[0].submission_id, submission_id=grades[0].submission_id), telemetry.job_span(
+        "regrade_questions", submission_id=grades[0].submission_id, questions=len(grades)
+    ):
+        _process_regrade(db, grades, provider, storage, settings)
+
+
+def _process_regrade(db: Session, grades: list[Grade], provider: GraderProvider, storage: Storage, settings: Settings) -> None:
     grade_ids = [g.id for g in grades]
     sub_id = grades[0].submission_id
     exam_id = db.scalar(select(Submission.exam_id).where(Submission.id == sub_id))
@@ -442,7 +499,7 @@ def process_regrade(db: Session, grades: list[Grade], provider: GraderProvider, 
             return _regrade_failed(db, grade_ids, sub_id, provider, model, "The paper has no pages")
         images = [PageImage(index=i, png=storage.read(p.image_path)) for i, p in enumerate(chosen, start=1)]
         db.rollback()  # no open transaction during the model call
-        outcome = provider.grade(images, spec, model)
+        outcome = provider.grade(for_grader(images, settings), spec, model)
         results = {x.question_number: x for x in outcome.result.questions}
         for n in numbers:
             results[n]  # raises KeyError if the model skipped one

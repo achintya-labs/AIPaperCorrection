@@ -1,21 +1,20 @@
 #!/usr/bin/env sh
 # One-time developer setup, everything local to this repo:
-#   - .venv with the Python dev tools (pytest, podman-compose, actionlint) and the API's dependencies
+#   - .venv with the Python dev tools (pytest, ruff, mypy, podman-compose, actionlint ...) and the API's dependencies, from uv.lock
 #   - web/node_modules
 #   - the git hook that runs the tests before every commit
 set -eu
 cd "$(dirname "$0")/.."
 
-PYTHON=${PYTHON:-python3}
-[ -d .venv ] || "$PYTHON" -m venv .venv
-.venv/bin/pip install --quiet --disable-pip-version-check -r requirements-dev.txt
-echo "python tools: ok  (.venv/bin/pytest, .venv/bin/podman-compose, .venv/bin/actionlint)"
+command -v uv >/dev/null 2>&1 || { echo "uv not found: install it (https://docs.astral.sh/uv/getting-started/installation/) and re-run." >&2; exit 1; }
+uv sync --locked --all-packages --python 3.12 --quiet   # .venv is the project environment (Python 3.12, what the images run)
+echo "python tools: ok  (.venv/bin/pytest, .venv/bin/ruff, .venv/bin/mypy, .venv/bin/podman-compose, .venv/bin/actionlint)"
 
 if command -v npm >/dev/null 2>&1; then
   (cd web && npm ci --no-audit --no-fund >/dev/null)
   echo "web dependencies: ok"
 else
-  echo "npm not found: skipped web dependencies (install Node 22 to work on the web app)"
+  echo "npm not found: skipped web dependencies (install Node 26 to work on the web app)"
 fi
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then

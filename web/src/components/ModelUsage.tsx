@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errMsg } from "../lib/api";
+import { api, client, unwrap, errMsg } from "../lib/api";
 import type { Usage, UsageWindow } from "../lib/types";
 import { Alert } from "./ui";
 
@@ -59,7 +59,7 @@ export default function ModelUsage() {
 
   async function check() {
     setBusy(true); setError("");
-    try { setUsage(await api<Usage>("/grader/usage", { method: "POST" })); }
+    try { setUsage((await unwrap(client.POST("/grader/usage"))) as Usage); }
     catch (e) { setError(errMsg(e)); }
     finally { setBusy(false); }
   }

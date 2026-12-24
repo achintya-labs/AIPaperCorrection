@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errMsg } from "../lib/api";
+import { client, unwrap, errMsg } from "../lib/api";
 import { MIN_PASSWORD, passwordProblem } from "../lib/password";
 import type { Me } from "../lib/types";
 import { Alert } from "./ui";
@@ -21,7 +21,7 @@ function ChangePassword() {
     setBusy(true);
     setNote(null);
     try {
-      await api("/auth/password", { method: "POST", json: { current_password: current, new_password: next } });
+      await client.POST("/auth/password", { body: { current_password: current, new_password: next } });
       setCurrent(""); setNext(""); setAgain("");
       setNote({ tone: "ok", text: "Your password was changed. Use it the next time you sign in." });
     } catch (err) {
@@ -71,7 +71,7 @@ export default function Account({ ldapAdminUrl = "" }: { ldapAdminUrl?: string }
 
   useEffect(() => {
     let alive = true;
-    api<Me>("/auth/me").then((u) => { if (alive) setMe(u); }).catch(() => {});
+    unwrap(client.GET("/auth/me")).then((u) => { if (alive) setMe(u); }).catch(() => {});
     return () => { alive = false; };
   }, []);
 

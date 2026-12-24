@@ -126,9 +126,9 @@ def probe_subscription(claude_cmd: list[str], bare: bool = False, model: str = C
         try:
             proc = subprocess.run(cmd, input=PROMPT, cwd=Path(tmp), capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise GraderError(f"The quota check timed out after {timeout}s")
+            raise GraderError(f"The quota check timed out after {timeout}s") from None
         except OSError as e:
-            raise GraderError(f"Could not run the Claude CLI: {e}")
+            raise GraderError(f"Could not run the Claude CLI: {e}") from e
     windows = windows_from_events(proc.stdout)
     if not windows:
         hint = (proc.stderr or proc.stdout or "").strip()[-300:]
@@ -166,7 +166,7 @@ def probe_api_key(api_key: str, model: str = API_MODEL, timeout: int = 30, clien
             timeout=timeout,
         )
     except httpx.HTTPError as e:
-        raise GraderError(f"Could not reach the Anthropic API: {e}")
+        raise GraderError(f"Could not reach the Anthropic API: {e}") from e
     if r.status_code in (401, 403):
         raise GraderError("The Anthropic API rejected the API key")
     if r.status_code not in (200, 429):  # 429 still carries the headers: that is exactly when you want to see them

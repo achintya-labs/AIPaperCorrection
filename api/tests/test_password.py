@@ -2,11 +2,19 @@
 
 import pytest
 from ldap3.core.exceptions import (
-    LDAPBindError, LDAPCommunicationError, LDAPConstraintViolationResult, LDAPInsufficientAccessRightsResult,
+    LDAPBindError,
+    LDAPCommunicationError,
+    LDAPConstraintViolationResult,
+    LDAPInsufficientAccessRightsResult,
     LDAPInvalidCredentialsResult,
 )
 
-from app.auth.directory import DirectoryError, LdapDirectory, PasswordRejected, WrongPassword
+from app.auth.directory import (
+    DirectoryError,
+    LdapDirectory,
+    PasswordRejected,
+    WrongPassword,
+)
 from app.config import Settings, get_settings
 from app.routes import auth as auth_routes
 from tests.support import client, directory  # noqa: F401  (fixtures)

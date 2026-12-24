@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, apiBlob, errMsg } from "../lib/api";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
+import { apiBlob, client, unwrap, errMsg } from "../lib/api";
 import { saveBlob } from "../lib/uiHelpers";
 import type { ExamOverview as Overview, OverviewBin } from "../lib/types";
 import { Alert, DownloadIcon } from "./ui";
+import SortTh from "./SortTh";
+import { withQuery } from "./QueryProvider";
 
 const GRADED_COLOR = "#6ea8fe";
 const REVIEWED_COLOR = "#5ec27a";
@@ -19,24 +23,29 @@ const parseWidth = (s: string) => {
   return s.trim() !== "" && Number.isFinite(n) && n > 0 ? n : null;
 };
 
-export default function ExamOverview({ examId, canExport }: { examId: number; canExport: boolean }) {
-  const [data, setData] = useState<Overview | null>(null);
+export default withQuery(ExamOverview);
+
+function ExamOverview({ examId, canExport }: { examId: number; canExport: boolean }) {
   const [width, setWidth] = useState(""); // blank = automatic
-  const [error, setError] = useState("");
+  const [exportError, setExportError] = useState("");
   const [view, setView] = useState<"plots" | "table">("plots");
   const asked = parseWidth(width);
   const invalid = width.trim() !== "" && asked === null;
 
+  // Typing a bin width waits 250 ms after the last keystroke before asking the server.
+  const [settled, setSettled] = useState<number | null>(asked);
   useEffect(() => {
     if (invalid) return;
-    let alive = true;
-    const t = setTimeout(() => {
-      api<Overview>(`/exams/${examId}/overview${asked ? `?bin_width=${asked}` : ""}`)
-        .then((o) => { if (alive) { setData(o); setError(""); } })
-        .catch((e) => { if (alive) setError(errMsg(e)); });
-    }, 250);
-    return () => { alive = false; clearTimeout(t); };
-  }, [examId, asked, invalid]);
+    const t = setTimeout(() => setSettled(asked), 250);
+    return () => clearTimeout(t);
+  }, [asked, invalid]);
+  const overviewQ = useQuery({
+    queryKey: ["exams", examId, "overview", settled],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/overview", { params: { path: { exam_id: examId }, query: { bin_width: settled || undefined } } })),
+    placeholderData: keepPreviousData,
+  });
+  const data: Overview | null = overviewQ.data ?? null;
+  const error = exportError || (overviewQ.error ? errMsg(overviewQ.error) : "");
 
   async function exportCsv() {
     try {
@@ -44,7 +53,7 @@ export default function ExamOverview({ examId, canExport }: { examId: number; ca
         `exam-${examId}-overview.csv`,
         await apiBlob(`/exams/${examId}/overview.csv${asked ? `?bin_width=${asked}` : ""}`),
       );
-    } catch (e) { setError(errMsg(e)); }
+    } catch (e) { setExportError(errMsg(e)); }
   }
 
   if (!data) return error ? <Alert tone="bad">{error}</Alert> : <p className="muted">Loading…</p>;
@@ -153,20 +162,7 @@ export default function ExamOverview({ examId, canExport }: { examId: number; ca
       </div>
 
       {view === "table" ? (
-        <div className="card table-card">
-          <table>
-            <thead><tr><th>Marks range</th><th>Graded</th><th>Reviewed</th></tr></thead>
-            <tbody>
-              {data.bins.map((b) => (
-                <tr key={b.start}>
-                  <td className="mono small">{num(b.start)} – {num(b.end)}</td>
-                  <td>{b.graded}</td>
-                  <td>{b.reviewed}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <BinsTable bins={data.bins} />
       ) : (
         <div className="overview-plots">
           <Histogram title="Graded" count={data.graded.count} field="graded" color={GRADED_COLOR} bins={data.bins} ymax={ymax} />
@@ -267,5 +263,43 @@ function Histogram({
         </svg>
       )}
     </section>
+  );
+}
+
+/** The distribution as a table; click a header to sort by it (ascending, descending, back to marks order). */
+function BinsTable({ bins }: { bins: OverviewBin[] }) {
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const columns: ColumnDef<OverviewBin>[] = [
+    { id: "range", header: "Marks range", accessorFn: (b) => b.start },
+    { id: "graded", header: "Graded", accessorFn: (b) => b.graded },
+    { id: "reviewed", header: "Reviewed", accessorFn: (b) => b.reviewed },
+  ];
+  const table = useReactTable({
+    data: bins,
+    columns,
+    state: { sorting },
+    onSortingChange: setSorting,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getRowId: (b) => String(b.start),
+  });
+  return (
+    <div className="card table-card">
+      <table>
+        <thead><tr>{table.getFlatHeaders().map((h) => <SortTh key={h.id} header={h} />)}</tr></thead>
+        <tbody>
+          {table.getRowModel().rows.map((r) => {
+            const b = r.original;
+            return (
+              <tr key={r.id}>
+                <td className="mono small">{num(b.start)} – {num(b.end)}</td>
+                <td>{b.graded}</td>
+                <td>{b.reviewed}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }

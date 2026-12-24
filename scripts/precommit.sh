@@ -19,7 +19,12 @@ fi
 touches() { printf '%s\n' "$CHANGED" | grep -Eq "$1"; }
 
 ran=0
-if touches '^(api/|docs/|scripts/export-openapi\.py|requirements-dev\.txt|\.githooks/)'; then
+if touches '^(api/|claude/|docs/|scripts/export-openapi\.py|scripts/export-requirements\.sh|pyproject\.toml|uv\.lock|ruff\.toml|\.githooks/)'; then
+  echo "==> lint (ruff) and types (mypy)"
+  "$ROOT/.venv/bin/ruff" check api scripts
+  (cd api && "$PY" -m mypy)
+  echo "==> requirements.txt files match uv.lock"
+  PATH="$ROOT/.venv/bin:$PATH" ./scripts/export-requirements.sh --check
   echo "==> API tests (pytest)"
   (cd api && "$PY" -m pytest)
   echo "==> docs/openapi.json is current"
@@ -31,6 +36,13 @@ if touches '^web/'; then
   (cd web && npm test --silent)
   echo "==> web type check"
   (cd web && npx --no-install astro sync >/dev/null && npx --no-install tsc --noEmit)
+  echo "==> web lint (eslint), astro check, formatting of the files prettier owns"
+  (cd web && npm run --silent lint && npm run --silent check && npm run --silent format:check)
+  ran=1
+fi
+if touches '^(web/|docs/openapi\.json)'; then
+  echo "==> web/src/lib/schema.d.ts matches docs/openapi.json"
+  (cd web && npm run --silent check:api)
   ran=1
 fi
 if touches '^\.github/workflows/'; then

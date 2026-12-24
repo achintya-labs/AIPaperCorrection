@@ -1,9 +1,17 @@
-import pytest
 from sqlalchemy import func, select
 
 from app.main import app
 from app.models import (
-    Exam, Grade, GradingRun, Page, Question, Rubric, Student, Submission, SubmissionStatus, submission_tas,
+    Exam,
+    Grade,
+    GradingRun,
+    Page,
+    Question,
+    Rubric,
+    Student,
+    Submission,
+    SubmissionStatus,
+    submission_tas,
 )
 from app.storage import get_storage
 from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)

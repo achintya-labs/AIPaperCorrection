@@ -60,13 +60,13 @@ Each service has a clear, narrow job and holds only the secrets it needs to do i
 | `tinyauth` (`papergrader-sso`) | `ghcr.io/tinyauthapp/tinyauth` | Login portal that checks LDAP (and optionally Google) and **answers the API's "who is this cookie?"** (`/api/context/user`). When `ADDITIONAL_DOMAINS` is set, there is one extra instance per separate (non-alias) domain (`papergrader-sso-<domain>`), each with its own cookie | Its bind password and Google keys |
 | `lldap` (`papergrader-directory`) | `lldap/lldap` on Postgres | The user directory and its admin UI: manages users, passwords, and the two role groups | Its Postgres password, JWT secret, and key seed |
 | `papergrader-directory-db-init`, `-bootstrap` | `postgres:16`, `lldap/lldap` | One-shot setup containers (profile `setup`) that `./run.sh up` runs with `--rm` before starting the main services: they create the `lldap` role/database, the read-only LDAP account, the two role groups, and the built-in admin as an app admin. `-import` (profile `migrate`) runs only on `./run.sh migrate-passwords` | — |
-| `web` | `web/` (Astro 5, Node adapter, React 18 islands) | Serves pages, sign-in notices, the role gate for `/admin`, and the same-origin proxy from `/api/*` to `api` | Nothing secret |
+| `web` | `web/` (Astro 7, Node adapter, React 18 islands) | Serves pages, sign-in notices, the role gate for `/admin`, and the same-origin proxy from `/api/*` to `api` | Nothing secret |
 | `api` (`papergrader-api`) | `api/` (FastAPI, SQLAlchemy 2, Alembic) | Verifies the visitor with Tinyauth using their cookie, looks up their role in LDAP, and handles exams, rubrics, imports, review, and exports. Runs database migrations on startup | DB password and LDAP bind password |
-| `worker` | Same image as `api` | Claims queued papers, renders pages, calls the grader, validates and stores results, and recovers stale jobs | DB password and runner token |
+| `worker` | Same image as `api` | A Procrastinate worker: runs the grading, re-evaluation and split jobs (renders pages, calls the grader, validates and stores results) and, every minute, requeues orphaned rows and re-defers jobs that were lost | DB password and runner token |
 | `claude` | `claude/Dockerfile` (Python + Node + Claude Code CLI) | Runs `claude -p` on request and owns the Claude login | Claude credentials and runner token |
 | `db` | `postgres:16` | Stores all application state, the directory database, and the job queue | Data (`data/db`) |
 
-**Secret isolation note:** Neither `api` nor `worker` ever sees Claude credentials. In `docker-compose.yml`, both containers receive an explicit list of environment variables (`x-app-env`) instead of loading the entire `env_file`. Because they currently share that single block, the worker also receives the LDAP bind password even though it never uses it; splitting `x-app-env` into separate blocks would tighten least privilege further.
+**Secret isolation note:** Neither `api` nor `worker` ever sees Claude credentials. In `docker-compose.yml`, both containers receive an explicit list of environment variables instead of loading the entire `env_file`: a shared block (`x-base-env`) plus an api-only block (`x-api-env`) holding the Tinyauth and LDAP settings, so the worker never receives the LDAP bind password.
 
 ## Code map
 
@@ -82,11 +82,11 @@ api/app/
                      directory.py (LDAP: person by email, role from groups, listing), sso.py (users-table cache sync)
   export_ldap_users.py  one-off: prints existing users as LLDAP import lines (used by ./run.sh migrate-passwords)
   routes/            auth, exams, overview, submissions, imports, grading, review
-  pdf/               PyMuPDF helpers under a global lock: page_count, extract_ranges, render_pages
+  pdf/               pypdfium2 (read, render, split, merge) + reportlab (rubric, cover, comment margin) + Pillow (contact sheets) under a global lock
   storage/           Storage protocol + LocalStorage (path-traversal guarded)
   grader/            base (contracts, check_result, retry), claude_cli (providers/executors),
                      fake, anthropic_api (stub), __init__ (registry)
-  jobs/              queue.py (claim/process/recover), worker.py (threads, signals)
+  jobs/              queue.py (claim/process/recover), tasks.py (Procrastinate tasks), dispatch.py (defer + reconcile), procrastinate_app.py, worker.py
   claude_runner.py   the runner served by the claude container
 api/alembic/         migrations (0001_initial ... 0009_user_ldap_uid)
 gateway/             Dockerfile (Caddy + Coraza), Caddyfile (WAF rules, forward_auth), tls/ (certificate, not in git)
@@ -216,12 +216,15 @@ Several architectural choices shape how the system behaves day to day. They are 
 
 ### Grader and background jobs
 
-- **Postgres doubles as the job queue** (`jobs/queue.py`, `jobs/worker.py`). Using `status='queued'` with `SKIP LOCKED` avoids running a separate broker service and handles classroom volumes comfortably. For crash recovery, a restarted worker immediately requeues jobs matching its own `claimed_by` ID, while jobs held by any other worker are recovered after a timeout based on `claimed_at`.
+- **Procrastinate dispatches, the domain rows stay the truth** (`jobs/procrastinate_app.py`, `dispatch.py`, `tasks.py`, `worker.py`). Postgres is still the only moving part (no broker): [Procrastinate](https://procrastinate.readthedocs.io) keeps its job table in the same database (migration `0013`). The status columns the UI reads (`Submission.status`, `SplitJob.status`, `Grade.regrade_status`, `claimed_by`/`claimed_at`) are unchanged: a Procrastinate job only says "look at this row". Where a route sets a row to `queued` it also defers a job (`enqueue_grading` / `enqueue_regrades` / `enqueue_splits`), **on the request's own database connection**, so the row and its job commit or roll back together. Each task (`grade_submission(submission_id)`, `regrade_questions(submission_id)`, `split_pdf(job_id)`) first claims its row with a conditional `UPDATE` (queued → grading), so a duplicate, deleted or already-finished row means nothing happens. A queueing lock (`grade:<id>` ...) keeps at most one *waiting* job per row; one `regrade_questions` job takes every queued question of a paper, as before. The worker runs `WORKER_CONCURRENCY` jobs at once (sync tasks in threads).
+- **Recovery has three layers** (`worker.py: maintenance`, every 60 s, beside the job slots). (1) A restarted worker requeues the rows it had claimed (`recover_own`, matched by `claimed_by`) and defers jobs for them at once. (2) Rows older than `GRADER_TIMEOUT_SECONDS × GRADER_MAX_ATTEMPTS + 120 s` that anyone claimed are requeued (`recover_stale`). (3) Procrastinate's own heartbeat (10 s; a worker silent for 30 s is dead): its `doing` jobs are retried, and `reconcile` defers a job for every row that is `queued` but has no waiting job (a lost job, a requeued row, rows from before Procrastinate).
+- **Quota pause:** while the plan's usage limit is exhausted (`provider.blocked_until()`), a task claims nothing and reschedules *itself* for the moment the limit lifts (`QuotaRetry`); the row stays `queued`. Only that is retried; any other exception ends the Procrastinate job (visible in `procrastinate_jobs`), because the domain code marks papers `failed` itself.
+- **SQLite has no Procrastinate:** tests and local development (`DATABASE_URL=sqlite:...`) keep the old polling loop (`worker.run_once`, `queue.claim_next*`); the routes defer nothing there. Production is Postgres.
 - **`GraderProvider` template method** (`grader/base.py`). Adding a new grading backend only requires implementing one method (`_attempt`); validation, retry-with-feedback, and persistence are shared across providers.
 - **`ClaudeExecutor` protocol** (`grader/claude_cli.py`). `LocalExecutor` and `RemoteExecutor` let the same provider run the Claude Code CLI either in-process during development or inside the dedicated `claude` container (the default).
 - **The runner owns the CLI flags** (`grader/claude_cli.py`, `claude_runner.py`). Even if a runner token were leaked, a caller could not grant Claude shell access. The flags are fixed inside `build_command`: read-only `Read` tool, confined to the temporary directory, no interactive prompts, and no saved session.
 - **Auto-split reads contact sheets instead of individual pages** (`pdf/__init__.py: contact_sheets`, `grader/claude_cli.py: propose_split`, `grader/base.py: merge_chunk_splits`). Sending one model round-trip per page caused a 158-page PDF to take minutes and overflow the context window. Packing the top of roughly six pages per image into a single tool-free message finishes in about half a minute; very long PDFs are processed in overlapping chunks.
-- **One global lock around PyMuPDF** (`pdf/__init__.py`). PyMuPDF is not thread-safe, and both worker threads and the API threadpool invoke it, so all calls go through a single lock.
+- **One global lock around the PDF libraries** (`pdf/__init__.py`). pdfium (and reportlab's global font/state) is not thread-safe, and both worker threads and the API threadpool invoke it, so all calls go through a single lock.
 - **`Storage` protocol** (`storage/__init__.py`). Abstracting file storage keeps local disk simple today while allowing an S3-style backend later without changing callers.
 
 ### Authentication, access control, and roles

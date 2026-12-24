@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, errMsg } from "../lib/api";
-import type { Question, Rubric, RubricVersion, Submission, User } from "../lib/types";
+import { useCallback, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
+import { client, unwrap, withDefaults, ApiError, errMsg } from "../lib/api";
+import type { Question, Rubric, RubricVersion, Schemas, Submission, User } from "../lib/types";
 import { deletePaperFlow } from "../lib/actions";
 import { confirmBox, formBox } from "../lib/dialog";
 import { Alert, ConfidenceBadge, DownloadIcon, EditIcon, Person, PlayIcon, RegradeIcon, ReviewIcon, RubricBadge, StatusBadge, TrashIcon, fmt } from "./ui";
@@ -10,12 +12,14 @@ import { useDismiss } from "../lib/uiHelpers";
 import SearchBox, { NoMatches } from "./SearchBox";
 import TaMultiSelect from "./TaMultiSelect";
 import SelectMenu from "./SelectMenu";
+import SortTh from "./SortTh";
+import { withQuery } from "./QueryProvider";
 
 /** canManage false = read-only view (a TA): marks, status and assigned TAs, but no grading, assignment, edits, deletion,
  * review links (a TA with `canDownload` gets ZIP buttons for their own papers). The API refuses those calls to such roles as well. */
-export default function ExamSubmissions({ examId, canManage = false, canDownload = false, userId }: { examId: number; canManage?: boolean; canDownload?: boolean; userId?: number }) {
-  const [subs, setSubs] = useState<Submission[] | null>(null);
-  const [tas, setTas] = useState<User[]>([]);
+export default withQuery(ExamSubmissions);
+
+function ExamSubmissions({ examId, canManage = false, canDownload = false, userId }: { examId: number; canManage?: boolean; canDownload?: boolean; userId?: number }) {
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [q, setQ] = useState("");
@@ -24,8 +28,6 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
   const [bulkTas, setBulkTas] = useState<number[]>([]);
   const [bulkMode, setBulkMode] = useState<"replace" | "add" | "remove" | "round_robin">("add");
   const [busy, setBusy] = useState(false);
-  const [rubricVersions, setRubricVersions] = useState<RubricVersion[]>([]);
-  const latestRubric = rubricVersions[0]?.version ?? null;
   // The bulk "re-evaluate questions" panel: which rubric version, which of its questions, and whether to override TA reviews.
   const [rq, setRq] = useState<{ version: number; rubric: Rubric | null; numbers: Set<string>; force: boolean } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
@@ -34,31 +36,28 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
   const closeExport = useCallback(() => setExportOpen(false), []);
   useDismiss(exportOpen, exportBoxRef, closeExport, exportBtnRef);
 
-  const load = useCallback(
-    () => api<Submission[]>(`/submissions?exam_id=${examId}&scope=exam`).then(setSubs).catch((e) => setError(errMsg(e))),
-    [examId],
-  );
-  useEffect(() => {
-    let alive = true;
-    api<Submission[]>(`/submissions?exam_id=${examId}&scope=exam`)
-      .then((s) => { if (alive) setSubs(s); })
-      .catch((e) => { if (alive) setError(errMsg(e)); });
-    api<RubricVersion[]>(`/exams/${examId}/rubrics`)
-      .then((v) => { if (alive) setRubricVersions(v); })
-      .catch(() => {});  // only used to flag papers evaluated on an older version
-    api<User[]>("/auth/people")
-      .then((u) => { if (alive) setTas(u.filter((x) => x.role === "ta")); })
-      .catch((e) => { if (alive) setError(errMsg(e)); });
-    return () => { alive = false; };
-  }, [examId]);
-
-  // Poll while anything is in flight.
-  const active = subs?.some((s) => s.status === "queued" || s.status === "grading" || s.regrading > 0);
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [active, load]);
+  const queryClient = useQueryClient();
+  const subsKey = ["exams", examId, "submissions"];
+  const subsQ = useQuery({
+    queryKey: subsKey,
+    queryFn: () => unwrap(client.GET("/submissions", { params: { query: { exam_id: examId, scope: "exam" } } })),
+    // Poll every 5 s while anything is in flight (queued, grading or re-evaluating); stop when it is all settled.
+    refetchInterval: (query) => (query.state.data?.some((s) => s.status === "queued" || s.status === "grading" || s.regrading > 0) ? 5000 : false),
+  });
+  // Only used to flag papers evaluated on an older version; a failure just hides the flag.
+  const rubricsQ = useQuery({
+    queryKey: ["exams", examId, "rubrics"],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/rubrics", { params: { path: { exam_id: examId } } })),
+    retry: false,
+  });
+  const peopleQ = useQuery({ queryKey: ["auth", "people"], queryFn: () => unwrap(client.GET("/auth/people")) });
+  const subs: Submission[] | null = subsQ.data ?? null;
+  const rubricVersions: RubricVersion[] = rubricsQ.data ?? [];
+  const latestRubric = rubricVersions[0]?.version ?? null;
+  const tas: User[] = (peopleQ.data ?? []).filter((x) => x.role === "ta");
+  const loadError = subsQ.error ?? peopleQ.error;
+  const shownError = error || (loadError ? errMsg(loadError) : "");
+  const load = useCallback(() => queryClient.invalidateQueries({ queryKey: ["exams", examId, "submissions"] }), [queryClient, examId]);
 
   const taOf = (id: number) => tas.find((t) => t.id === id);
   const taText = (id: number) => { const t = taOf(id); return t ? `${t.name} ${t.email}` : `#${id}`; };
@@ -68,7 +67,7 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
     if (!(await confirmBox({ title: "Grade all ungraded papers?", message: "Every paper that is uploaded or failed will be sent to Claude.", confirmLabel: "Grade all" }))) return;
     setBusy(true);
     try {
-      const r = await api<{ queued: number }>(`/exams/${examId}/queue`, { method: "POST" });
+      const r = await unwrap(client.POST("/exams/{exam_id}/queue", { params: { path: { exam_id: examId } } }));
       setInfo(`${r.queued} paper${r.queued === 1 ? "" : "s"} queued for grading.`);
       await load();
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
@@ -81,11 +80,11 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
     setBusy(true);
     try {
       try {
-        await api(`/submissions/${s.id}/regrade`, { method: "POST", json: {} });
+        await client.POST("/submissions/{submission_id}/regrade", { params: { path: { submission_id: s.id } }, body: withDefaults<Schemas["RegradeIn"]>({}) });
       } catch (e) {
         if (e instanceof ApiError && e.status === 409 && /force/.test(e.message)) {
           if (!(await confirmBox({ title: "Discard TA edits?", message: "This paper has TA-reviewed grades. Regrading will DISCARD their edits.", confirmLabel: "Regrade anyway", danger: true }))) return;
-          await api(`/submissions/${s.id}/regrade`, { method: "POST", json: { force: true } });
+          await client.POST("/submissions/{submission_id}/regrade", { params: { path: { submission_id: s.id } }, body: { force: true } });
         } else {
           throw e;
         }
@@ -112,7 +111,7 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
     if (!editing) return;
     setBusy(true);
     try {
-      await api(`/submissions/${editing.id}/assignment`, { method: "PUT", json: { ta_ids: [...editing.ids] } });
+      await client.PUT("/submissions/{submission_id}/assignment", { params: { path: { submission_id: editing.id } }, body: { ta_ids: [...editing.ids] } });
       setEditing(null);
       await load();
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
@@ -132,15 +131,14 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
     }))) return;
     setBusy(true);
     try {
-      type Res = { queued: number; skipped: number };
-      let r = await api<Res>(`/submissions/bulk/grade`, { method: "POST", json: { submission_ids: ids } });
+      let r = await unwrap(client.POST("/submissions/bulk/grade", { body: withDefaults<Schemas["BulkGradeIn"]>({ submission_ids: ids }) }));
       const reviewed = (subs ?? []).filter((x) => picked.has(x.id) && x.grades_reviewed > 0).length;
       if (reviewed && await confirmBox({
         title: "Discard TA edits?",
         message: `${reviewed} selected paper${reviewed === 1 ? " has" : "s have"} TA-reviewed grades and ${reviewed === 1 ? "was" : "were"} skipped.\n\nRegrade anyway and DISCARD those edits?`,
         confirmLabel: "Regrade anyway", danger: true,
       })) {
-        const r2 = await api<Res>(`/submissions/bulk/grade`, { method: "POST", json: { submission_ids: ids, force: true } });
+        const r2 = await unwrap(client.POST("/submissions/bulk/grade", { body: { submission_ids: ids, force: true } }));
         r = { queued: r.queued + r2.queued, skipped: r2.skipped };
       }
       setInfo(`${r.queued} paper${r.queued === 1 ? "" : "s"} queued for grading` + (r.skipped ? `, ${r.skipped} skipped (already queued, grading, or TA-reviewed).` : "."));
@@ -151,7 +149,7 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
   /** Open the panel on a rubric version (its questions are what can be chosen). */
   function openRq(version: number, keep?: Set<string>, force = false) {
     setRq({ version, rubric: null, numbers: keep ?? new Set(), force });
-    api<Rubric>(`/exams/${examId}/rubrics/${version}`)
+    unwrap(client.GET("/exams/{exam_id}/rubrics/{version}", { params: { path: { exam_id: examId, version } } }))
       .then((r) => setRq((cur) => cur && cur.version === version ? { ...cur, rubric: r, numbers: new Set([...cur.numbers].filter((n) => r.questions.some((q) => q.number === n))) } : cur))
       .catch((e) => { setRq(null); setError(errMsg(e)); });
   }
@@ -169,9 +167,9 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
     }))) return;
     setBusy(true);
     try {
-      const r = await api<{ queued: number; skipped: number; papers: number }>(`/submissions/bulk/regrade-questions`, {
-        method: "POST", json: { submission_ids: ids, question_numbers: numbers, rubric_version: rq.version, force: rq.force },
-      });
+      const r = await unwrap(client.POST("/submissions/bulk/regrade-questions", {
+        body: { submission_ids: ids, question_numbers: numbers, rubric_version: rq.version, force: rq.force },
+      }));
       setInfo(`${r.queued} question${r.queued === 1 ? "" : "s"} in ${r.papers} paper${r.papers === 1 ? "" : "s"} queued for re-evaluation` +
         (r.skipped ? `, ${r.skipped} skipped (paper not evaluated yet, already being re-evaluated, not in that rubric version${rq.force ? "" : ", or reviewed by a TA"}).` : "."));
       setRq(null);
@@ -188,7 +186,7 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
       confirmLabel: "Delete", danger: true,
     }))) return;
     const del = (force: boolean) =>
-      api<{ deleted: number }>(`/submissions/bulk/delete`, { method: "POST", json: { submission_ids: ids, force } });
+      unwrap(client.POST("/submissions/bulk/delete", { body: { submission_ids: ids, force } }));
     setBusy(true);
     try {
       let r;
@@ -217,7 +215,7 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
     if (v.external_id.trim() === s.student.external_id && v.name.trim() === s.student.name) return;
     setBusy(true);
     try {
-      await api(`/students/${s.student.id}`, { method: "PATCH", json: { external_id: v.external_id, name: v.name } });
+      await client.PATCH("/students/{student_id}", { params: { path: { student_id: s.student.id } }, body: { external_id: v.external_id, name: v.name } });
       setInfo("Student updated.");
       await load();
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
@@ -229,17 +227,40 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
     if (bulkMode === "replace" && bulkTas.length === 0 && !(await confirmBox({ title: `Unassign everyone from ${ids.length} paper${ids.length === 1 ? "" : "s"}?`, confirmLabel: "Unassign", danger: true }))) return;
     setBusy(true);
     try {
-      const r = await api<{ updated: number }>(`/submissions/bulk/assignment`, {
-        method: "PUT", json: { submission_ids: ids, ta_ids: bulkTas, mode: bulkMode },
-      });
+      const r = await unwrap(client.PUT("/submissions/bulk/assignment", {
+        body: { submission_ids: ids, ta_ids: bulkTas, mode: bulkMode },
+      }));
       setInfo(`TAs ${{ replace: "set on", add: "added to", remove: "removed from", round_robin: "dealt round robin across" }[bulkMode]} ${r.updated} paper${r.updated === 1 ? "" : "s"}.`);
       await load();
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
   }
 
-  const visible = (subs ?? []).filter((s) =>
-    matchesQuery([s.student.external_id, s.student.name, s.status.replace(/_/g, " "), ...s.rubric_versions.map((v) => `v${v}`), ...s.ta_ids.map(taText)], q),
-  );
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const columns: ColumnDef<Submission>[] = [
+    { id: "student", header: "Student", accessorFn: (s) => s.student.external_id, sortingFn: "alphanumeric" },
+    { id: "status", header: "Status", accessorFn: (s) => s.status.replace(/_/g, " ") },
+    { id: "rubric", header: "Rubric", accessorFn: (s) => (s.rubric_versions.length ? Math.max(...s.rubric_versions) : null), meta: { title: "Rubric version(s) the paper was evaluated on" } },
+    { id: "marks", header: "Marks", accessorFn: (s) => (s.max_score != null ? s.score_total : null) },
+    { id: "min_confidence", header: "Min confidence", accessorFn: (s) => s.min_confidence },
+    { id: "overall", header: "Overall", accessorFn: (s) => s.overall_confidence },
+    { id: "tas", header: "TAs", enableSorting: false },
+  ];
+  const table = useReactTable({
+    data: subs ?? [],
+    columns,
+    state: { sorting, globalFilter: q },
+    onSortingChange: setSorting,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getFilteredRowModel: getFilteredRowModel(),
+    getColumnCanGlobalFilter: (c) => c.id === "student", // the filter looks at the whole row once, not per column
+    globalFilterFn: (row, _id, value: string) => {
+      const s = row.original;
+      return matchesQuery([s.student.external_id, s.student.name, s.status.replace(/_/g, " "), ...s.rubric_versions.map((v) => `v${v}`), ...s.ta_ids.map(taText)], value);
+    },
+    getRowId: (s) => String(s.id),
+  });
+  const visible = table.getRowModel().rows.map((r) => r.original);
 
   const allVisiblePicked = visible.length > 0 && visible.every((s) => picked.has(s.id));
   const pickedCount = (subs ?? []).filter((s) => picked.has(s.id)).length;
@@ -311,7 +332,7 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
           </div>
         </div>}
       </div>
-      {error && <Alert tone="bad">{error}</Alert>}
+      {shownError && <Alert tone="bad">{shownError}</Alert>}
       {info && <Alert tone="ok">{info}</Alert>}
       {subs && subs.length > 0 && (
         <SearchBox value={q} onChange={setQ} label="Search papers" placeholder="Search student, TA, status"
@@ -387,7 +408,9 @@ export default function ExamSubmissions({ examId, canManage = false, canDownload
               {canManage && <th style={{ width: 28 }}>
                 <input type="checkbox" aria-label="Select all shown papers" checked={allVisiblePicked}
                   onChange={(e) => setPicked((p) => { const n = new Set(p); visible.forEach((v) => e.target.checked ? n.add(v.id) : n.delete(v.id)); return n; })} />
-              </th>}<th>Student</th><th>Status</th><th title="Rubric version(s) the paper was evaluated on">Rubric</th><th>Marks</th><th>Min confidence</th><th>Overall</th><th>TAs</th>{(canManage || canDownload) && <th></th>}</tr></thead>
+              </th>}
+              {table.getFlatHeaders().map((h) => <SortTh key={h.id} header={h} />)}
+              {(canManage || canDownload) && <th></th>}</tr></thead>
             <tbody>
               {visible.map((s) => (
                 <tr key={s.id}>

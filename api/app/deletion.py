@@ -7,7 +7,15 @@ from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.models import Grade, GradeStatus, GradingRun, Page, Submission, SubmissionStatus, submission_tas
+from app.models import (
+    Grade,
+    GradeStatus,
+    GradingRun,
+    Page,
+    Submission,
+    SubmissionStatus,
+    submission_tas,
+)
 from app.storage import Storage
 
 log = logging.getLogger(__name__)

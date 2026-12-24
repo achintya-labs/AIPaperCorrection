@@ -51,3 +51,8 @@ ldap-bootstrap/
 # Extras
 EE2003*
 .run.log
+
+# Playwright end-to-end tests (web/e2e): saved sign-in sessions, results, reports
+web/e2e/.auth/
+web/e2e/.results/
+web/e2e/.report/

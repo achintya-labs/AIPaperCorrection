@@ -228,7 +228,7 @@ All image references in the Dockerfiles and compose file are fully qualified (`d
 
 # Configuration reference
 
-All settings are environment variables sourced from `.env`—**but only variables wired in `docker-compose.yml` reach the containers** (`x-app-env` for `api`/`worker`, and the `claude` service block for the runner). Rows marked *not wired* have defaults in `api/app/config.py` but aren't passed through compose yet; add them to `x-app-env` (or the `claude` service) to override them.
+All settings are environment variables sourced from `.env`—**but only variables wired in `docker-compose.yml` reach the containers** (`x-base-env` for `api` and `worker`, `x-api-env` for the `api` only, and the `claude` service block for the runner). Rows marked *not wired* have defaults in `api/app/config.py` but aren't passed through compose yet; add them to `x-base-env` (or the `claude` service) to override them.
 
 ### Domains, gateway & networking
 
@@ -249,7 +249,7 @@ All settings are environment variables sourced from `.env`—**but only variable
 
 | Variable | Default | Used by | Meaning |
 |---|---|---|---|
-| `TINYAUTH_URL`, `TINYAUTH_INSTANCES` | `http://tinyauth:3000`, derived by `run.sh` | api, worker | Where the API verifies session cookies (primary Tinyauth; separate additional domains map as `host=url,...`). Container settings, not in `.env`. |
+| `TINYAUTH_URL`, `TINYAUTH_INSTANCES` | `http://tinyauth:3000`, derived by `run.sh` | api | Where the API verifies session cookies (primary Tinyauth; separate additional domains map as `host=url,...`). Container settings, not in `.env`. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_WHITELIST` | empty | tinyauth | Optional Google sign-in at the gateway; whitelist lists allowed emails or `@domain`s. Redirect URI: `https://auth.<PRIMARY_DOMAIN>:<port>/api/oauth/callback/google` (plus one per separate additional domain). |
 | `BOOTSTRAP_ADMIN_EMAIL` | `admin@example.com` | lldap, api | Email of LLDAP's built-in `admin` user (an app admin). `migrate-passwords` skips any old user with this same email. |
 | `LDAP_BASE_DN` | `dc=example,dc=com` | lldap, tinyauth, api | Directory base DN. |
@@ -264,7 +264,7 @@ All settings are environment variables sourced from `.env`—**but only variable
 | `TINYAUTH_USERS`, `OAUTH_WHITELIST`, `TINYAUTH_VERSION` | empty, empty, `v5.2.0` | tinyauth | Break-glass local users (`user:bcrypt_hash`, `$` doubled), emails/`@domain`s allowed for Google sign-in, and the Tinyauth image tag. Google also requires `GOOGLE_CLIENT_ID/SECRET`. |
 | `LOGIN_TITLE`, `LOGIN_FORGOT_MESSAGE` | `Paper Grader`, `Ask the administrator to reset your password.` | tinyauth | Login screen title and text shown on the "forgot password" page. |
 | `LOGIN_BACKGROUND` | `/background.webp` | tinyauth, gateway | Login background image: an `https://` URL, or `/backgrounds/<file>` for a file placed in `./backgrounds/` (mounted and served at `/backgrounds/…` on every login address; `./backgrounds/<file>` is accepted and normalized). A URL the browser fetches, not a container path. Replacing the file takes effect immediately; changing the variable needs `./run.sh up`. |
-| *(favicon)* | app icon | gateway | Tinyauth has no icon setting, so the gateway serves `/favicon.svg`, `/favicon.ico`, `/favicon-96x96.png`, and `/apple-touch-icon.png` from `gateway/branding/` (baked into the gateway image). Regenerate from `web/public/favicon.svg` with `.venv/bin/python scripts/make-branding.py`. |
+| *(favicon)* | app icon | gateway | Tinyauth has no icon setting, so the gateway serves `/favicon.svg`, `/favicon.ico`, `/favicon-96x96.png`, and `/apple-touch-icon.png` from `gateway/branding/` (baked into the gateway image). Regenerate from `web/public/favicon.svg` with `uv run --with pymupdf python scripts/make-branding.py` (PyMuPDF is deliberately not a project dependency). |
 
 ### Database, storage & worker
 
@@ -272,12 +272,16 @@ All settings are environment variables sourced from `.env`—**but only variable
 |---|---|---|---|
 | `DB_PASSWORD` | `grader` | db, api, worker | Postgres password (interpolated into `DATABASE_URL`). |
 | `STORAGE_DIR` | `/data/storage` (compose) | api, worker | Directory for PDFs and page PNGs (bind-mounted from host `./data/storage`). |
-| `WORKER_CONCURRENCY` | `2` | worker, claude | Grading threads per worker; also sets the runner's concurrent CLI limit. |
-| `GRADER_MAX_ATTEMPTS` | `2` | worker | Retry attempts per paper on invalid model output. *not wired* |
-| `RENDER_DPI` | `150` | worker | Page image rendering resolution. *not wired* |
-| `JOB_POLL_SECONDS` | `2.0` | worker | Idle queue poll interval. *not wired* |
+| `STORAGE_URL` | empty | api, worker | Empty: files live in `STORAGE_DIR`. Else an [fsspec](https://filesystem-spec.readthedocs.io) URL: `file:///dir` or `s3://bucket/prefix`. All file access goes through bytes, so no local path is needed. **`s3://` needs `s3fs`, which the image does not install:** add `"s3fs==2026.*"` to `api/pyproject.toml` dependencies (it is an optional extra `s3`, so `uv sync --extra s3` gives it to a dev venv), run `uv lock && ./scripts/export-requirements.sh` and rebuild. S3 credentials/endpoint use the usual `AWS_*` variables, which you must also add to `x-base-env`. **`./run.sh backup` and `restore` only cover local storage** (`data/storage`); with `STORAGE_URL` back up the bucket yourself (the database dump still works). |
+| `WORKER_CONCURRENCY` | `2` | worker, claude | Jobs a worker runs at once (Procrastinate concurrency, one thread each); also sets the runner's concurrent CLI limit. |
+| `GRADER_MAX_ATTEMPTS` | `2` | worker | Retry attempts per paper on invalid model output. |
+| `RENDER_DPI` | `150` | worker | Page image rendering resolution. |
+| `IMAGE_PREPROCESS` | `false` | worker | `true`: the page images sent to Claude are converted to grayscale, deskewed (0.3-10°), contrast-enhanced and downscaled. The images the review screen shows are unchanged. |
+| `IMAGE_MAX_EDGE` | `2000` | worker | Longest edge (px) of the images sent to Claude when `IMAGE_PREPROCESS` is on; `0` = no limit. |
+| `JOB_POLL_SECONDS` | `2.0` | worker | Fallback poll interval for new Procrastinate jobs (they normally arrive by `LISTEN/NOTIFY` at once); on SQLite, the queue poll interval. |
 | `WORKER_ID` | container hostname | worker | Identifies a worker so it can requeue its own interrupted jobs after restart. Must be unique per worker (containers already are). *not wired* |
-| `MAX_UPLOAD_MB` | `100` | api | Max uploaded file size (`413` above this). *not wired* |
+| `MAX_UPLOAD_MB` | `100` | api | Max uploaded file size (`413` above this). |
+| `LOG_FORMAT` | `text` | api, worker | `text`: `key=value` log lines. `json`: one JSON object per line (for log shippers). Job lines carry `job_id`, `submission_id` and `exam_id`. |
 
 ### Grading & Claude runner
 
@@ -296,6 +300,7 @@ All settings are environment variables sourced from `.env`—**but only variable
 | `CLAUDE_BARE` | `false` | claude | Passes `--bare`: ignores login and uses API key only. Leave `false` for login/OAuth routes. |
 | `ANTHROPIC_API_KEY` | empty | claude only | Pay-per-use API key instead of a login/OAuth token. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | empty | claude only | Long-lived token printed by `./run.sh claude-token`. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty (off) | api, worker | OTLP/HTTP collector for traces of the api and worker; see [Telemetry](#telemetry). |
 | `CLAUDE_CODE_ENABLE_TELEMETRY`, `OTEL_*` | off | claude only | OpenTelemetry export; see [Telemetry](#telemetry). |
 
 ### ALLOWED_HOSTS
@@ -355,6 +360,10 @@ Key details:
 - Each paper runs in a short `claude -p` process, so the export interval is 1 s and the shutdown flush is 5 s; metrics from a killed process can be lost.
 - Do **not** use the `console` exporter—it writes to stdout and corrupts the CLI's JSON output.
 - Claude Code's built-in analytics is separate and remains enabled unless you set `DISABLE_TELEMETRY=1`.
+
+### Traces from the api and worker
+
+Also off by default. With `OTEL_EXPORTER_OTLP_ENDPOINT` set in `.env`, the `api` and `worker` send OpenTelemetry traces (OTLP over HTTP, to `<endpoint>/v1/traces`) to the same collector: one span per HTTP request, SQL statement and outgoing HTTP call, plus a `grade_submission`, `regrade_questions` or `split_pdf` span per worker job carrying `submission_id` / `exam_id`. `OTEL_SERVICE_NAME` (default `paper-grader-api` / `paper-grader-worker`), `OTEL_EXPORTER_OTLP_HEADERS` and the sampler variables work as usual; only the endpoint is passed through compose, so add others to `x-base-env` if needed. SQL text is included in spans (statements use bind parameters, so no student data), request bodies are not. Recreate with `./run.sh compose up -d --force-recreate --no-deps api worker`.
 
 ---
 
@@ -435,7 +444,7 @@ There is no in-app user deactivation or "forgot password" flow: removing someone
 ### Scaling and throughput
 
 - `WORKER_CONCURRENCY` controls both worker threads per container and the runner's concurrent CLI limit—raise them together with that single variable.
-- Run more workers with `./run.sh compose up -d --scale worker=3`. Postgres `SKIP LOCKED` prevents double-claiming.
+- Run more workers with `./run.sh compose up -d --scale worker=3`. Procrastinate hands each job to one worker, and a task claims its row with a conditional update, so nothing is graded twice.
 - API rate limits and costs scale with concurrency, so start low.
 - Typical speed: ~10 s for a short paper on a small model; longer for dense handwriting on larger models.
 
@@ -558,7 +567,7 @@ See [workflows.md section 8](workflows.md#8-restarts-and-recovery) for the full 
 - **Restart policy:** every service uses `restart: unless-stopped`. Crashed containers—and all containers after an engine restart—come back automatically. Only an explicit `stop` keeps a container down.
 - **Clean Postgres shutdowns:** Postgres stops with `SIGINT` (fast shutdown). After an *unclean* stop (power loss, OOM kill), it replays its write-ahead log on startup without losing committed data.
 - **Startup ordering:** the API retries its database migration for about a minute while Postgres boots (a real migration error still stops it; check `./run.sh logs api`). `web` waits for a healthy API and runs under an init process so it handles `SIGTERM` promptly.
-- **In-flight grading jobs:** a restarted worker immediately requeues jobs it had claimed (matched by its container hostname). Any other orphaned job is swept after `GRADER_TIMEOUT_SECONDS × GRADER_MAX_ATTEMPTS + 120 s`. Grading results commit in a single transaction at the end, so nothing is half-written—though an interrupted model call is billed twice.
+- **In-flight grading jobs:** a restarted worker immediately requeues the rows it had claimed (matched by its container hostname) and gets a Procrastinate job for each. Any other orphaned row is swept after `GRADER_TIMEOUT_SECONDS × GRADER_MAX_ATTEMPTS + 120 s`. Grading results commit in a single transaction at the end, so nothing is half-written—though an interrupted model call is billed twice.
 - **Claude stays signed in** because credentials live in `.env`.
 
 **What *is* lost:** unsaved grade edits in an open browser tab, uploads still in flight, and unflushed OpenTelemetry metrics.
@@ -622,7 +631,8 @@ For the commit hook, CI, and publishing images, see [development.md](development
 | Banner "Grading isn't ready" on Exams page | Same: missing/expired login, or wrong `CLAUDE_RUNNER_URL`/`TOKEN`. The banner displays the reason. |
 | "Claude runner rejected CLAUDE_RUNNER_TOKEN" | Token mismatch between `.env` and the running `claude` container. Recreate with `./run.sh up`. |
 | "Claude runner unreachable" | `papergrader-claude-runner` is down or unhealthy: check `./run.sh logs claude`. |
-| Paper stays `grading` | Worker died mid-job. It requeues automatically after `GRADER_TIMEOUT_SECONDS × GRADER_MAX_ATTEMPTS + 120 s`; restart the worker if it isn't running. |
+| Paper stays `grading` | Worker died mid-job. It requeues automatically after `GRADER_TIMEOUT_SECONDS × GRADER_MAX_ATTEMPTS + 120 s`, or at once when that worker restarts; restart the worker if it isn't running. Look at the job itself with `./run.sh compose exec db psql -U grader -c "select id,task_name,status,attempts,scheduled_at from procrastinate_jobs order by id desc limit 20"`. |
+| Paper stays `queued` | A usage-limit pause (job scheduled for when the limit lifts: see `scheduled_at` above; the worker log says "usage limit reached"), or no worker is running. A `queued` row with no waiting job is re-deferred by the worker within a minute. |
 | Interactive login hangs or fails in the container | Use `./run.sh claude-token` or an API key instead. |
 | Telemetry not arriving | Collector unreachable from the container, `CLAUDE_CODE_ENABLE_TELEMETRY` not `1`, or the process died before flushing. |
 

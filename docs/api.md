@@ -1075,6 +1075,13 @@ Simple liveness check.
 - **Access:** Public.
 - **Response:** `200` → `{"status": "ok"}`.
 
+### `GET /ready`
+
+Readiness check: runs `SELECT 1` against the database (`/health` only says the process is up).
+
+- **Access:** Public.
+- **Response:** `200` → `{"status": "ready"}`; `503` if the database does not answer.
+
 ---
 
 ## Appendix: Claude runner (internal)

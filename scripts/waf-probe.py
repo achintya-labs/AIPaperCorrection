@@ -5,7 +5,14 @@ and httpx (in the repo .venv). SKIP_BIG=1 skips the 30 and 100 MB uploads.
 
 Throw realistic Paper Grader API requests at the REAL (waf) snippet of gateway/Caddyfile (Caddy + Coraza + OWASP CRS)
 and report which are blocked and by which rule. Usage: python probe.py [label]"""
-import json, os, re, subprocess, sys, tempfile, time
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
 import httpx
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository root
@@ -152,11 +159,14 @@ for name, method, path, kw in cases:
     ok = (code != 200) if ctl else (code == 200)
     print(f"  {str(code):>4}  {method:6} {name}{'' if ok else '   <-- UNEXPECTED'}")
 
-import base64, random
+import base64  # noqa: E402  (this probe is a script: the helpers sit next to where they are used)
+import random  # noqa: E402
+
+
 def b64(n): return base64.urlsafe_b64encode(os.urandom(n)).decode().rstrip("=")
 bad = {}
 random.seed(7)
-for i in range(600):
+for _ in range(600):
     jwt = b64(40) + "." + b64(random.randint(60, 220)) + "." + b64(43)
     for cname in ("tinyauth-session", "token", "refresh_token"):
         try:

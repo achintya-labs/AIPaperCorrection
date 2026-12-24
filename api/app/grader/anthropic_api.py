@@ -1,4 +1,10 @@
-from app.grader.base import GraderError, GraderProvider, GradingOutcome, PageImage, RubricSpec
+from app.grader.base import (
+    GraderError,
+    GraderProvider,
+    GradingOutcome,
+    PageImage,
+    RubricSpec,
+)
 
 
 class AnthropicApiProvider(GraderProvider):
@@ -15,6 +21,7 @@ class AnthropicApiProvider(GraderProvider):
 
     def usage(self) -> dict:
         import os
+
         from app.grader.usage import probe_api_key
         key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
         if not key:

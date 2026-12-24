@@ -4,11 +4,11 @@ import { autoMatchLabel, filterRows, formatBytes, parseExcludeList, summarizeRow
 import type { MoodlePreviewRow } from "./types.ts";
 
 const ROWS: MoodlePreviewRow[] = [
-  { identifier: "P1", name: "Ada Lovelace", student_id: "101", state: "new", reason: null, current_grade: null, new_grade: 42, reviewed: true },
-  { identifier: "P2", name: "Alan Turing", student_id: "102", state: "override", reason: null, current_grade: 30, new_grade: 45, reviewed: true },
-  { identifier: "P3", name: "Grace Hopper", student_id: "103", state: "kept", reason: "overwrite is off", current_grade: 35, new_grade: 40, reviewed: true },
-  { identifier: "P4", name: "Edsger Dijkstra", student_id: "104", state: "unchanged", reason: null, current_grade: 38, new_grade: 38, reviewed: true },
-  { identifier: "P5", name: "Barbara Liskov", student_id: "105", state: "skipped", reason: "not reviewed yet", current_grade: null, new_grade: null, reviewed: false },
+  { identifier: "P1", name: "Ada Lovelace", student_id: "101", state: "new", reason: null, current_grade: null, new_grade: 42, reviewed: true, submission_id: null },
+  { identifier: "P2", name: "Alan Turing", student_id: "102", state: "override", reason: null, current_grade: 30, new_grade: 45, reviewed: true, submission_id: null },
+  { identifier: "P3", name: "Grace Hopper", student_id: "103", state: "kept", reason: "overwrite is off", current_grade: 35, new_grade: 40, reviewed: true, submission_id: null },
+  { identifier: "P4", name: "Edsger Dijkstra", student_id: "104", state: "unchanged", reason: null, current_grade: 38, new_grade: 38, reviewed: true, submission_id: null },
+  { identifier: "P5", name: "Barbara Liskov", student_id: "105", state: "skipped", reason: "not reviewed yet", current_grade: null, new_grade: null, reviewed: false, submission_id: null },
 ];
 
 test("formatBytes formats bytes, KB, MB cleanly", () => {

@@ -16,7 +16,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import get_settings
 from app.grader.base import GraderError
-from app.grader.claude_cli import GRADER_SYSTEM_PROMPT, ClaudeExecutor, ExecTimeout, LocalExecutor
+from app.grader.claude_cli import (
+    GRADER_SYSTEM_PROMPT,
+    ClaudeExecutor,
+    ExecTimeout,
+    LocalExecutor,
+)
 
 FILE_NAME = re.compile(r"^(page-\d{1,4}\.png|sheet-\d{1,4}\.png|rubric\.json)$")
 MODEL_NAME = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,100}$")
@@ -83,7 +88,7 @@ def create_app(
             try:
                 parsed_schema = json.loads(json_schema)
             except json.JSONDecodeError:
-                raise HTTPException(422, "Invalid json_schema")
+                raise HTTPException(422, "Invalid json_schema") from None
             if not isinstance(parsed_schema, dict):
                 raise HTTPException(422, "json_schema must be a JSON object")
         if len(files) > MAX_FILES:

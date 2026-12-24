@@ -5,6 +5,7 @@ import textwrap
 
 import pytest
 
+from app.config import Settings
 from app.grader import PROVIDERS, get_provider
 from app.grader.base import (
     GraderError,
@@ -16,7 +17,6 @@ from app.grader.base import (
 )
 from app.grader.claude_cli import ClaudeCliProvider
 from app.grader.fake import FakeProvider
-from app.config import Settings
 
 RUBRIC = RubricSpec(
     questions=[
@@ -248,16 +248,10 @@ def test_registry():
 
 def _real_pages(n):
     """n small but genuine PNG pages (the contact sheets decode them), page k showing 'ROLL k' near the top."""
-    import fitz
     from app.grader.base import PageImage
+    from tests.pdfkit import png_page
 
-    out = []
-    for k in range(1, n + 1):
-        with fitz.open() as d:
-            p = d.new_page(width=300, height=420)
-            p.insert_text((20, 40), f"ROLL {k}", fontsize=20)
-            out.append(PageImage(index=k, png=p.get_pixmap(dpi=72).tobytes("png")))
-    return out
+    return [PageImage(index=k, png=png_page(f"ROLL {k}")) for k in range(1, n + 1)]
 
 
 def _split_json(*splits):
@@ -296,6 +290,7 @@ def test_propose_split_sends_contact_sheets_in_one_inline_call():
 
 def test_propose_split_normalizes_list_and_fenced_result():
     import json
+
     from app.grader.claude_cli import ClaudeExecutor, ExecResult
 
     class ListExec(ClaudeExecutor):
@@ -375,7 +370,12 @@ def test_check_split_result_enforces_allowed_roll_numbers():
 
 def test_inline_command_has_no_tools_and_the_message_carries_the_images():
     import json
-    from app.grader.claude_cli import build_command, build_inline_message, extract_result_event
+
+    from app.grader.claude_cli import (
+        build_command,
+        build_inline_message,
+        extract_result_event,
+    )
 
     cmd = build_command(["claude"], "haiku", False, {"type": "object"}, inline_images=True)
     assert cmd[cmd.index("--tools") + 1] == "" and "--allowedTools" not in cmd

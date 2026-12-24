@@ -9,12 +9,14 @@ def _dep_calls(dependant) -> set:
 
 
 def test_every_route_has_expected_auth_dependency(client):
-    from fastapi.routing import APIRoute
+    from fastapi.routing import APIRoute, iter_route_contexts
+
     from app.auth import current_user, require_admin
     from app.main import app
 
     public = {
         ("GET", "/health"),
+        ("GET", "/ready"),
         ("POST", "/auth/logout"),  # works for anyone with a cookie, enrolled or not: it only ends their Tinyauth session
     }
     admin_only = {
@@ -65,8 +67,8 @@ def test_every_route_has_expected_auth_dependency(client):
     }
 
     seen = set()
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
+    for route in iter_route_contexts(app.routes):  # routers are included lazily since FastAPI 0.16x: app.routes holds wrappers
+        if not isinstance(route.original_route, APIRoute):
             continue
         for method in route.methods:
             if method in ("HEAD", "OPTIONS"):
@@ -86,3 +88,17 @@ def test_every_route_has_expected_auth_dependency(client):
                 assert require_admin not in deps and not gated, f"{key} unexpectedly restricted"
 
     assert admin_only | permission_gated <= seen
+
+
+def test_ready_checks_the_database_without_signing_in(client):
+    assert client.get("/ready").json() == {"status": "ready"}
+
+    from app.db import get_db
+    from app.main import app
+
+    class Broken:
+        def execute(self, *_):
+            raise RuntimeError("db down")
+
+    app.dependency_overrides[get_db] = lambda: Broken()
+    assert client.get("/ready").status_code == 503

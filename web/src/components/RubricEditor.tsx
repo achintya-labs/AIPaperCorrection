@@ -1,44 +1,30 @@
-import { useEffect, useState } from "react";
-import { api, apiBlob, ApiError, errMsg } from "../lib/api";
-import type { Criterion, Question, Rubric, RubricVersion } from "../lib/types";
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useFieldArray, useForm, useWatch, type Control, type UseFormRegister } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { apiBlob, client, unwrap, ApiError, errMsg } from "../lib/api";
+import type { Question, Rubric, RubricVersion } from "../lib/types";
+import { fieldErrors, rubricProblems, rubricSchema, type QuestionForm, type RubricForm as RubricFormValues } from "../lib/rubricSchema";
 import { downloadBlob, saveBlob } from "../lib/uiHelpers";
 import { Alert, fmt } from "./ui";
 import SelectMenu from "./SelectMenu";
+import { withQuery } from "./QueryProvider";
 
-type KeyedCriterion = Criterion & { _key: number };
-type KeyedQuestion = Omit<Question, "criteria"> & { _key: number; criteria: KeyedCriterion[] };
+const blank = (n: number): QuestionForm => ({ number: String(n), text: "", max_points: 1, expected_answer: "", criteria: [] });
 
-let nextKey = 1;
-const keyOf = () => nextKey++;
-
-const blank = (n: number): KeyedQuestion => ({
-  _key: keyOf(), number: String(n), text: "", max_points: 1, expected_answer: "", criteria: [],
-});
-
-const withKeys = (list: Question[]): KeyedQuestion[] =>
-  list.map((q) => ({
-    ...q,
-    _key: keyOf(),
-    criteria: q.criteria.map((c) => ({ ...c, _key: keyOf() })),
+/** The editable fields of a rubric's questions (server ids and the like are left out). */
+const toForm = (list: Question[]): QuestionForm[] =>
+  list.map(({ number, text, max_points, expected_answer, criteria }) => ({
+    number, text, max_points, expected_answer,
+    criteria: criteria.map(({ description, points }) => ({ description, points })),
   }));
 
-/** Client-side mirror of the API's rules, so mistakes show up before saving. */
-function problems(qs: Question[]): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  qs.forEach((q) => {
-    const n = q.number.trim();
-    if (!n) out.push("Every question needs a number");
-    else if (seen.has(n)) out.push(`Question number ${n} is used twice`);
-    seen.add(n);
-    if (!(q.max_points > 0)) out.push(`Question ${n || "?"}: max points must be above 0`);
-    const sum = q.criteria.reduce((s, c) => s + Math.max(0, Number(c.points) || 0), 0);
-    if (sum > q.max_points) out.push(`Question ${n || "?"}: criteria add up to ${fmt(sum)}, above max ${fmt(q.max_points)}`);
-  });
-  return out;
-}
+/** What goes to the API / is compared with the last saved state. */
+const strip = (list: readonly QuestionForm[]): QuestionForm[] => toForm(list as Question[]);
 
-export default function RubricEditor({ examId, canEdit = false }: { examId: number; canEdit?: boolean }) {
+export default withQuery(RubricEditor);
+
+function RubricEditor({ examId, canEdit = false }: { examId: number; canEdit?: boolean }) {
   if (!canEdit) return <RubricView examId={examId} />;
   return <RubricForm examId={examId} />;
 }
@@ -71,26 +57,23 @@ function RubricQuestions({ rubric }: { rubric: Rubric }) {
 function RubricVersions({ examId, refreshKey, onLoad }: {
   examId: number; refreshKey?: unknown; onLoad?: (r: Rubric) => void;
 }) {
-  const [list, setList] = useState<RubricVersion[] | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
-  const [shown, setShown] = useState<Rubric | null>(null);
-  const [error, setError] = useState("");
-
+  const listQ = useQuery({
+    queryKey: ["exams", examId, "rubrics", refreshKey],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/rubrics", { params: { path: { exam_id: examId } } })),
+  });
+  const list = listQ.data ?? null;
   useEffect(() => {
-    let alive = true;
-    api<RubricVersion[]>(`/exams/${examId}/rubrics`)
-      .then((l) => { if (!alive) return; setList(l); setPicked((p) => p ?? l[0]?.version ?? null); })
-      .catch((e) => { if (alive) setError(errMsg(e)); });
-    return () => { alive = false; };
-  }, [examId, refreshKey]);
-  useEffect(() => {
-    if (picked == null) { setShown(null); return; }
-    let alive = true;
-    api<Rubric>(`/exams/${examId}/rubrics/${picked}`)
-      .then((r) => { if (alive) setShown(r); })
-      .catch((e) => { if (alive) setError(errMsg(e)); });
-    return () => { alive = false; };
-  }, [examId, picked]);
+    if (listQ.data) setPicked((p) => p ?? listQ.data[0]?.version ?? null);
+  }, [listQ.data]);
+  const shownQ = useQuery({
+    queryKey: ["exams", examId, "rubrics", picked],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/rubrics/{version}", { params: { path: { exam_id: examId, version: picked! } } })),
+    enabled: picked != null,
+  });
+  const shown: Rubric | null = picked == null ? null : (shownQ.data ?? null);
+  const loadError = listQ.error ?? shownQ.error;
+  const error = loadError ? errMsg(loadError) : "";
 
   if (error) return <Alert tone="bad">{error}</Alert>;
   if (!list) return <p className="muted">Loading…</p>;
@@ -130,75 +113,81 @@ function RubricView({ examId }: { examId: number }) {
 }
 
 function RubricForm({ examId }: { examId: number }) {
+  const qc = useQueryClient();
   const [version, setVersion] = useState<number | null>(null);
-  const [versions, setVersions] = useState<RubricVersion[]>([]);
   const [viewing, setViewing] = useState<number | null>(null);
-  const [olderRubric, setOlderRubric] = useState<Rubric | null>(null);
-  const [qs, setQs] = useState<KeyedQuestion[]>([]);
   const [saved, setSaved] = useState<string>("[]");
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const strip = (list: KeyedQuestion[]): Question[] =>
-    list.map(({ number, text, max_points, expected_answer, criteria }) => ({
-      number, text, max_points, expected_answer,
-      criteria: criteria.map(({ description, points }) => ({ description, points })),
-    }));
+  // The questions live in the form (react-hook-form); dirty-tracking still compares them with the last saved JSON, as before.
+  const form = useForm<RubricFormValues>({ resolver: zodResolver(rubricSchema), defaultValues: { questions: [] } });
+  const { control, register, reset, getValues } = form;
+  const { fields, append, remove } = useFieldArray({ control, name: "questions" });
+  const qs = (useWatch({ control, name: "questions" }) ?? []) as QuestionForm[];
 
+  // The current rubric (404 = none yet: start with one blank question) fills the form once.
+  const currentQ = useQuery({
+    queryKey: ["exams", examId, "rubric"],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/rubric", { params: { path: { exam_id: examId } } })),
+    retry: false,
+    staleTime: Infinity,
+  });
+  const initDone = useRef(false);
   useEffect(() => {
-    let alive = true;
-    api<Rubric>(`/exams/${examId}/rubric`)
-      .then((r) => {
-        if (!alive) return;
-        const keyed = withKeys(r.questions);
-        setVersion(r.version); setViewing(r.version); setQs(keyed); setSaved(JSON.stringify(strip(keyed)));
-      })
-      .catch((e) => {
-        if (!alive) return;
-        if (!(e instanceof ApiError && e.status === 404)) setError(errMsg(e));
-        else setQs([blank(1)]);
-      });
-    api<RubricVersion[]>(`/exams/${examId}/rubrics`)
-      .then((v) => { if (alive) setVersions(v); })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, [examId]);
+    if (initDone.current) return;
+    if (currentQ.data) {
+      initDone.current = true;
+      const vals = toForm(currentQ.data.questions);
+      reset({ questions: vals });
+      setVersion(currentQ.data.version); setViewing(currentQ.data.version); setSaved(JSON.stringify(vals));
+    } else if (currentQ.error) {
+      initDone.current = true;
+      if (!(currentQ.error instanceof ApiError && currentQ.error.status === 404)) setError(errMsg(currentQ.error));
+      else reset({ questions: [blank(1)] });
+    }
+  }, [currentQ.data, currentQ.error, reset]);
+
+  const versionsQ = useQuery({
+    queryKey: ["exams", examId, "rubrics"],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/rubrics", { params: { path: { exam_id: examId } } })),
+    retry: false,
+  });
+  const versions: RubricVersion[] = versionsQ.data ?? [];
 
   const viewingOlder = version != null && viewing != null && viewing !== version;
-
-  useEffect(() => {
-    if (!viewingOlder || viewing == null) { setOlderRubric(null); return; }
-    let alive = true;
-    setOlderRubric(null);
-    api<Rubric>(`/exams/${examId}/rubrics/${viewing}`)
-      .then((r) => { if (alive) setOlderRubric(r); })
-      .catch((e) => { if (alive) setError(errMsg(e)); });
-    return () => { alive = false; };
-  }, [examId, viewing, viewingOlder]);
+  const olderQ = useQuery({
+    queryKey: ["exams", examId, "rubrics", viewing],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/rubrics/{version}", { params: { path: { exam_id: examId, version: viewing! } } })),
+    enabled: viewingOlder,
+  });
+  const olderRubric: Rubric | null = viewingOlder ? (olderQ.data ?? null) : null;
+  const shownError = error || (olderQ.error && viewingOlder ? errMsg(olderQ.error) : "");
 
   function loadVersion(r: Rubric) {
-    setQs(withKeys(r.questions));
+    reset({ questions: toForm(r.questions) });
     setViewing(version);
     setError(""); setOk(`Loaded version ${r.version} into the editor: change what you need, then save it as a new version.`);
     window.scrollTo({ top: 0 });
   }
 
-  const update = (i: number, patch: Partial<KeyedQuestion>) => setQs((l) => l.map((q, j) => (j === i ? { ...q, ...patch } : q)));
-  const errs = problems(qs);
+  const problems = rubricProblems(qs);
+  const inline = fieldErrors(qs);
   const dirty = JSON.stringify(strip(qs)) !== saved;
   const totalPts = qs.reduce((s, q) => s + (Number(q.max_points) || 0), 0);
 
-  async function save() {
+  const save = form.handleSubmit(async () => {
     setBusy(true); setError(""); setOk("");
     try {
-      const r = await api<Rubric>(`/exams/${examId}/rubrics`, { method: "POST", json: { questions: strip(qs) } });
-      const keyed = withKeys(r.questions);
-      setVersion(r.version); setViewing(r.version); setQs(keyed); setSaved(JSON.stringify(strip(keyed)));
-      api<RubricVersion[]>(`/exams/${examId}/rubrics`).then(setVersions).catch(() => {});
+      const r = await unwrap(client.POST("/exams/{exam_id}/rubrics", { params: { path: { exam_id: examId } }, body: { questions: strip(getValues("questions")) } }));
+      const vals = toForm(r.questions);
+      reset({ questions: vals });
+      setVersion(r.version); setViewing(r.version); setSaved(JSON.stringify(vals));
+      qc.invalidateQueries({ queryKey: ["exams", examId, "rubrics"] });
       setOk(`Saved as version ${r.version}. Papers graded earlier keep the version they used; regrade them to apply this one.`);
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
-  }
+  });
 
   /** A blank starting point: fill it in, then Import JSON. */
   function downloadTemplate() {
@@ -246,21 +235,22 @@ function RubricForm({ examId }: { examId: number }) {
           ? (data as { questions: unknown[] }).questions
           : null;
       if (!list || !list.length) throw new Error("Expected {\"questions\": [...]}");
-      setQs(list.map((raw) => {
-        const q = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-        const rawCrit = Array.isArray(q.criteria) ? q.criteria : [];
-        return {
-          _key: keyOf(),
-          number: String(q.number ?? ""),
-          text: String(q.text ?? ""),
-          max_points: Number(q.max_points) || 0,
-          expected_answer: String(q.expected_answer ?? ""),
-          criteria: rawCrit.map((rc) => {
-            const c = (typeof rc === "object" && rc !== null ? rc : {}) as Record<string, unknown>;
-            return { _key: keyOf(), description: String(c.description ?? ""), points: Number(c.points) || 0 };
-          }),
-        };
-      }));
+      reset({
+        questions: list.map((raw) => {
+          const q = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+          const rawCrit = Array.isArray(q.criteria) ? q.criteria : [];
+          return {
+            number: String(q.number ?? ""),
+            text: String(q.text ?? ""),
+            max_points: Number(q.max_points) || 0,
+            expected_answer: String(q.expected_answer ?? ""),
+            criteria: rawCrit.map((rc) => {
+              const c = (typeof rc === "object" && rc !== null ? rc : {}) as Record<string, unknown>;
+              return { description: String(c.description ?? ""), points: Number(c.points) || 0 };
+            }),
+          };
+        }),
+      });
       setError(""); setOk("Imported into the editor — review it, then save.");
     } catch (e) { setError(`Could not read that file: ${errMsg(e)}`); }
   }
@@ -298,68 +288,88 @@ function RubricForm({ examId }: { examId: number }) {
         ) : (
           <div className="row">
             <span className="muted small">{qs.length} questions · {fmt(totalPts)} pts</span>
-            <button onClick={downloadPdf} disabled={errs.length > 0 || qs.length === 0} title="A PDF of the rubric as it is in the editor now">Download PDF</button>
-            <button onClick={exportJson}>Export JSON</button>
+            <button type="button" onClick={downloadPdf} disabled={problems.length > 0 || qs.length === 0} title="A PDF of the rubric as it is in the editor now">Download PDF</button>
+            <button type="button" onClick={exportJson}>Export JSON</button>
             <label className="btn" style={{ margin: 0, color: "var(--text)" }}>
               Import JSON
               <input type="file" accept="application/json,.json" hidden onChange={(e) => { importJson(e.target.files?.[0]); e.target.value = ""; }} />
             </label>
-            <button className="primary" onClick={downloadTemplate} title="A blank rubric JSON to fill in and import">JSON template</button>
+            <button type="button" className="primary" onClick={downloadTemplate} title="A blank rubric JSON to fill in and import">JSON template</button>
           </div>
         )}
       </div>
-      {error && <Alert tone="bad">{error}</Alert>}
+      {shownError && <Alert tone="bad">{shownError}</Alert>}
       {ok && <Alert tone="ok">{ok}</Alert>}
       {viewingOlder ? (
         olderRubric ? <RubricQuestions rubric={olderRubric} /> : <p className="muted">Loading…</p>
       ) : (
-        <>
-          {errs.length > 0 && <Alert tone="warn"><ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{errs.map((e, i) => <li key={i}>{e}</li>)}</ul></Alert>}
+        <form onSubmit={save} noValidate className="stack">
+          {problems.length > 0 && <Alert tone="warn"><ul style={{ margin: 0, paddingLeft: "1.1rem" }}>{problems.map((e, i) => <li key={i}>{e}</li>)}</ul></Alert>}
 
-      {qs.map((q, i) => (
-        <div className="card" key={q._key}>
-          <div className="row" style={{ alignItems: "flex-end" }}>
-            <div style={{ width: 110 }}>
-              <label htmlFor={`n${q._key}`}>Number</label>
-              <input id={`n${q._key}`} type="text" value={q.number} onChange={(e) => update(i, { number: e.target.value })} />
-            </div>
-            <div style={{ width: 130 }}>
-              <label htmlFor={`m${q._key}`}>Max points</label>
-              <input id={`m${q._key}`} type="number" min={0} step="0.5" value={q.max_points} onChange={(e) => update(i, { max_points: Number(e.target.value) })} />
-            </div>
-            <div className="grow" />
-            <button type="button" className="danger" onClick={() => setQs((l) => l.filter((_, j) => j !== i))}>Remove</button>
-          </div>
-          <div className="field" style={{ marginTop: ".75rem" }}>
-            <label htmlFor={`t${q._key}`}>Question text</label>
-            <textarea id={`t${q._key}`} value={q.text} onChange={(e) => update(i, { text: e.target.value })} />
-          </div>
-          <div className="field">
-            <label htmlFor={`e${q._key}`}>Model answer</label>
-            <textarea id={`e${q._key}`} value={q.expected_answer} onChange={(e) => update(i, { expected_answer: e.target.value })} />
-          </div>
-          <span className="field-label">Grading criteria</span>
-          {q.criteria.map((c, k) => (
-            <div className="row" key={c._key} style={{ marginBottom: ".4rem" }}>
-              <input className="grow" type="text" aria-label="Criterion description" value={c.description} placeholder="What earns these points"
-                onChange={(e) => update(i, { criteria: q.criteria.map((x, j) => (j === k ? { ...x, description: e.target.value } : x)) })} />
-              <input style={{ width: 90 }} type="number" step="0.5" aria-label="Criterion points (negative = deduction)" value={c.points}
-                onChange={(e) => update(i, { criteria: q.criteria.map((x, j) => (j === k ? { ...x, points: Number(e.target.value) } : x)) })} />
-              <button type="button" className="danger" aria-label="Remove criterion" onClick={() => update(i, { criteria: q.criteria.filter((_, j) => j !== k) })}>×</button>
-            </div>
+          {fields.map((f, i) => (
+            <QuestionCard key={f.id} index={i} control={control} register={register} errors={inline} onRemove={() => remove(i)} />
           ))}
-          <button type="button" onClick={() => update(i, { criteria: [...q.criteria, { _key: keyOf(), description: "", points: 1 }] })}>+ Criterion</button>
-        </div>
-      ))}
 
           <div className="row">
-            <button type="button" onClick={() => setQs((l) => [...l, blank(l.length + 1)])}>+ Add question</button>
-            <button type="button" className="primary" disabled={busy || !dirty || errs.length > 0 || qs.length === 0} onClick={save}>
+            <button type="button" onClick={() => append(blank(fields.length + 1))}>+ Add question</button>
+            <button type="submit" className="primary" disabled={busy || !dirty || problems.length > 0 || qs.length === 0}>
               {busy ? "Saving…" : version ? "Save as new version" : "Save rubric"}
             </button>
           </div>
-        </>
+        </form>
       )}
+    </div>
+  );
+}
+
+const errStyle = { color: "var(--bad)" } as const;
+
+/** One question of the editor: its fields and its criteria (a nested field array). */
+function QuestionCard({ index: i, control, register, errors, onRemove }: {
+  index: number;
+  control: Control<RubricFormValues>;
+  register: UseFormRegister<RubricFormValues>;
+  errors: Record<string, string>;
+  onRemove: () => void;
+}) {
+  const { fields, append, remove } = useFieldArray({ control, name: `questions.${i}.criteria` });
+  const numErr = errors[`questions.${i}.number`];
+  const maxErr = errors[`questions.${i}.max_points`];
+  const base = `q${i}`;
+  return (
+    <div className="card">
+      <div className="row" style={{ alignItems: "flex-end" }}>
+        <div style={{ width: 110 }}>
+          <label htmlFor={`${base}-n`}>Number</label>
+          <input id={`${base}-n`} type="text" aria-invalid={!!numErr} {...register(`questions.${i}.number`)} />
+        </div>
+        <div style={{ width: 130 }}>
+          <label htmlFor={`${base}-m`}>Max points</label>
+          <input id={`${base}-m`} type="number" min={0} step="0.5" aria-invalid={!!maxErr} {...register(`questions.${i}.max_points`, { valueAsNumber: true })} />
+        </div>
+        <div className="grow" />
+        <button type="button" className="danger" onClick={onRemove}>Remove</button>
+      </div>
+      {(numErr || maxErr) && <div className="small" style={{ ...errStyle, marginTop: ".35rem" }} role="alert">{[numErr, maxErr].filter(Boolean).join(" · ")}</div>}
+      <div className="field" style={{ marginTop: ".75rem" }}>
+        <label htmlFor={`${base}-t`}>Question text</label>
+        <textarea id={`${base}-t`} {...register(`questions.${i}.text`)} />
+      </div>
+      <div className="field">
+        <label htmlFor={`${base}-e`}>Model answer</label>
+        <textarea id={`${base}-e`} {...register(`questions.${i}.expected_answer`)} />
+      </div>
+      <span className="field-label">Grading criteria</span>
+      {fields.map((c, k) => (
+        <div className="row" key={c.id} style={{ marginBottom: ".4rem" }}>
+          <input className="grow" type="text" aria-label="Criterion description" placeholder="What earns these points"
+            {...register(`questions.${i}.criteria.${k}.description`)} />
+          <input style={{ width: 90 }} type="number" step="0.5" aria-label="Criterion points (negative = deduction)"
+            {...register(`questions.${i}.criteria.${k}.points`, { valueAsNumber: true })} />
+          <button type="button" className="danger" aria-label="Remove criterion" onClick={() => remove(k)}>×</button>
+        </div>
+      ))}
+      <button type="button" onClick={() => append({ description: "", points: 1 })}>+ Criterion</button>
     </div>
   );
 }

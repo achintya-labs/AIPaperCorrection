@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errMsg } from "../lib/api";
+import { api, client, unwrap, errMsg } from "../lib/api";
 import type { Exam } from "../lib/types";
 import { deleteExamFlow } from "../lib/actions";
 import { Alert, TrashIcon } from "./ui";
@@ -19,10 +19,10 @@ export default function Exams({ permissions = [] }: { permissions?: string[] }) 
   const [busy, setBusy] = useState(false);
   const [grader, setGrader] = useState<{ provider?: string; ready: boolean; detail?: string } | null>(null);
 
-  const load = () => api<Exam[]>("/exams").then(setExams).catch((e) => setError(errMsg(e)));
+  const load = () => unwrap(client.GET("/exams")).then(setExams).catch((e) => setError(errMsg(e)));
   useEffect(() => {
     let alive = true;
-    api<Exam[]>("/exams").then((x) => { if (alive) setExams(x); }).catch((e) => { if (alive) setError(errMsg(e)); });
+    unwrap(client.GET("/exams")).then((x) => { if (alive) setExams(x); }).catch((e) => { if (alive) setError(errMsg(e)); });
     if (mayGrade) {
       api<{ provider?: string; ready: boolean; detail?: string }>("/grader/status")
         .then((g) => { if (alive) setGrader(g); })
@@ -42,7 +42,7 @@ export default function Exams({ permissions = [] }: { permissions?: string[] }) 
     e.preventDefault();
     setError(""); setBusy(true);
     try {
-      const exam = await api<Exam>("/exams", { method: "POST", json: { name } });
+      const exam = await unwrap(client.POST("/exams", { body: { name } }));
       window.location.href = `/admin/exams/${exam.id}`;
     } catch (err) {
       setError(errMsg(err));

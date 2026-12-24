@@ -15,13 +15,22 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import pdf
-from app.auth import require_permission
+from app.auth import require_permission, sso
+from app.auth.directory import Directory, get_directory
 from app.config import get_settings
 from app.db import get_db
-from app.auth import sso
-from app.auth.directory import Directory, get_directory
+from app.jobs.dispatch import enqueue_splits
+from app.models import (
+    Exam,
+    Role,
+    SplitJob,
+    SplitJobStatus,
+    Student,
+    Submission,
+    SubmissionStatus,
+    User,
+)
 from app.permissions import Permission
-from app.models import Exam, Role, SplitJob, SplitJobStatus, Student, Submission, SubmissionStatus, User
 from app.storage import Storage, get_storage
 
 router = APIRouter(tags=["import"], dependencies=[Depends(require_permission(Permission.tab_upload))])
@@ -64,7 +73,7 @@ def _parse_mapping(raw: bytes) -> dict[str, _Row]:
     try:
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
     except UnicodeDecodeError:
-        raise HTTPException(422, "Mapping CSV must be UTF-8")
+        raise HTTPException(422, "Mapping CSV must be UTF-8") from None
     if not reader.fieldnames or "student_id" not in reader.fieldnames:
         raise HTTPException(422, "Mapping CSV needs a 'student_id' column")
     has_first, has_last = "first_page" in reader.fieldnames, "last_page" in reader.fieldnames
@@ -83,7 +92,7 @@ def _parse_mapping(raw: bytes) -> dict[str, _Row]:
             try:
                 row.first_page, row.last_page = int(r["first_page"]), int(r["last_page"])
             except (TypeError, ValueError):
-                raise HTTPException(422, f"Student {sid}: first_page/last_page must be integers")
+                raise HTTPException(422, f"Student {sid}: first_page/last_page must be integers") from None
         rows[sid] = row
     return rows
 
@@ -131,9 +140,9 @@ async def import_submissions(
         ids = list(mapping)
         try:
             ranges = [(mapping[i].first_page, mapping[i].last_page) for i in ids]
-            parts = await run_in_threadpool(pdf.extract_ranges, data, ranges)
+            parts = await run_in_threadpool(pdf.extract_ranges, data, ranges)  # type: ignore[arg-type]  # first/last_page are both set in this mode (checked when the CSV is read)
         except pdf.PdfError as e:
-            raise HTTPException(422, str(e))
+            raise HTTPException(422, str(e)) from e
         sources = [(sid, files[0].filename or "combined.pdf", part, "") for sid, part in zip(ids, parts)]
     else:
         seen: set[str] = set()
@@ -167,7 +176,7 @@ async def import_submissions(
     items: list[ImportItem] = []
     plan: list[tuple[ImportItem, bytes, list[User]]] = []
     rr = 0
-    for sid, filename, data, err in sources:
+    for sid, filename, data, err in sources:  # type: ignore[assignment]  # `data` is None only when `err` is set
         item = ImportItem(student_external_id=sid, filename=filename, status="ok")
         items.append(item)
         if err:
@@ -384,7 +393,7 @@ async def auto_split_import(
     try:
         total_pages = await run_in_threadpool(pdf.page_count, data)
     except pdf.PdfError as e:
-        raise HTTPException(422, str(e))
+        raise HTTPException(422, str(e)) from e
 
     token = uuid.uuid4().hex
     key = _split_key(exam_id, token)
@@ -400,6 +409,8 @@ async def auto_split_import(
         roll_names=roll_names,
     )
     db.add(job)
+    db.flush()
+    enqueue_splits(db, [job.id])
     db.commit()
     db.refresh(job)
     return _split_out(job, _existing_student_ids(db, exam_id))
@@ -445,6 +456,7 @@ def retry_auto_split(exam_id: int, split_token: str, db: Session = Depends(get_d
     job.error = None
     job.claimed_at = None
     job.claimed_by = None
+    enqueue_splits(db, [job.id])
     db.commit()
     db.refresh(job)
     return _split_out(job, _existing_student_ids(db, exam_id))
@@ -480,7 +492,7 @@ def auto_split_page_thumb(
         try:
             jpeg = pdf.render_page(storage.read(job.pdf_path), index, dpi=THUMB_DPI, jpeg_quality=THUMB_QUALITY)
         except pdf.PdfError as e:
-            raise HTTPException(404, str(e))
+            raise HTTPException(404, str(e)) from e
         with _thumbs_lock:
             _thumbs[key] = jpeg
             while len(_thumbs) > _THUMB_MAX:
@@ -502,7 +514,7 @@ def auto_split_page_image(
     try:
         png = pdf.render_page(storage.read(job.pdf_path), index, dpi=110)
     except pdf.PdfError as e:
-        raise HTTPException(404, str(e))
+        raise HTTPException(404, str(e)) from e
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
@@ -551,7 +563,7 @@ async def commit_auto_split_import(
     try:
         parts = await run_in_threadpool(pdf.extract_ranges, raw_pdf, ranges)
     except pdf.PdfError as e:
-        raise HTTPException(422, str(e))
+        raise HTTPException(422, str(e)) from e
 
     existing = set(_existing_student_ids(db, exam_id))
 

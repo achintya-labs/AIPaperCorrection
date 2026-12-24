@@ -76,7 +76,7 @@ flowchart TD
 
 ## 2. Submission states
 
-Every paper moves through a small set of statuses stored in `Submission.status` (`api/app/models/__init__.py`). By design, there is no separate job-queue table: **a submission in `queued` *is* a pending job**, which keeps the state of a paper and the state of its grading work from ever drifting out of sync.
+Every paper moves through a small set of statuses stored in `Submission.status` (`api/app/models/__init__.py`). The status columns are the single source of truth for the UI: **a submission in `queued` *is* a pending job**. Procrastinate (job table in the same Postgres) only dispatches: the route that sets `queued` also defers a job for that row in the same transaction, and a worker task claims the row. If a job is ever missing, the worker re-defers one for every `queued` row, so the paper's state and its work can't drift apart.
 
 ```mermaid
 stateDiagram-v2
@@ -102,7 +102,7 @@ Here is what triggers each transition and what guards it:
 |---|---|---|
 | import → `uploaded` | `routes/imports.py` | Always; grading is never started by an import |
 | `uploaded`/`failed`/finished → `queued` | `routes/grading.py` | Admin action; needs a rubric. Bulk and regrade skip papers already queued/grading, and TA-reviewed ones without `force` |
-| `queued` → `grading` | `jobs/queue.py: claim_next` | `SELECT … FOR UPDATE SKIP LOCKED`, oldest id first; sets `claimed_at` |
+| `queued` → `grading` | `jobs/tasks.py: grade_submission` → `queue.claim_submission` | The Procrastinate job for this paper claims it with a conditional `UPDATE` (nothing happens if it is no longer `queued`); sets `claimed_at`/`claimed_by`. Waits instead (row stays `queued`) while Claude's usage limit is exhausted |
 | `grading` → `queued` (worker restarted) | `jobs/queue.py: recover_own` | At worker start-up: jobs this worker (`claimed_by` = its container hostname or `WORKER_ID`) had claimed. Immediate |
 | `grading` → `queued` (stale) | `jobs/queue.py: recover_stale` | Anyone's job with `claimed_at` older than `GRADER_TIMEOUT_SECONDS × GRADER_MAX_ATTEMPTS + 120 s`; checked every minute |
 | `grading` → `failed` | `jobs/queue.py: _fail` | any exception; message stored in `submission.error` and a `GradingRun` row |
@@ -187,18 +187,18 @@ The work is intentionally split across two containers: the **worker** owns the d
 ```mermaid
 sequenceDiagram
     autonumber
-    participant W as Worker thread
+    participant W as Worker (Procrastinate job)
     participant DB as Postgres
     participant ST as Storage folder
     participant P as ClaudeCliProvider
     participant R as Runner in claude container
     participant C as claude CLI
 
-    W->>DB: claim_next: oldest queued, SKIP LOCKED
+    W->>DB: claim_submission: UPDATE ... WHERE status = queued (job deferred with the row)
     DB-->>W: submission now grading
     W->>DB: load rubric, exam model override
     W->>ST: read PDF
-    W->>W: render pages to PNG, PyMuPDF under a lock
+    W->>W: render pages to PNG, pypdfium2 under a lock
     W->>DB: release transaction before the long call
 
     loop up to GRADER_MAX_ATTEMPTS
@@ -416,9 +416,9 @@ flowchart TD
     H -- yes --> WEB
     H -- no --> API
 
-    WK --> R1["recover_own: requeue jobs this worker<br/>had claimed before it stopped"]
-    R1 --> R2["Worker threads resume claiming"]
-    R2 --> R3["Every minute: recover_stale requeues jobs<br/>claimed by anyone but older than the timeout"]
+    WK --> R1["recover_own: requeue rows this worker<br/>had claimed before it stopped, defer a job for each"]
+    R1 --> R2["Procrastinate worker resumes taking jobs"]
+    R2 --> R3["Every minute: recover_stale requeues rows<br/>claimed by anyone but older than the timeout;<br/>stalled jobs retried; queued rows without a job re-deferred"]
     R3 --> R4["Interrupted papers are graded again<br/>one more model call per interrupted paper"]
 ```
 

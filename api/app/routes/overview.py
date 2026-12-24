@@ -80,7 +80,7 @@ def _overview(db: Session, exam: Exam, bin_width: float | None) -> Overview:
     try:
         start, count = stats.bin_edges([*graded, *reviewed], span, width)
     except ValueError as e:
-        raise HTTPException(422, str(e))
+        raise HTTPException(422, str(e)) from e
     g_counts = stats.histogram(graded, start, width, count)
     r_counts = stats.histogram(reviewed, start, width, count)
     return Overview(

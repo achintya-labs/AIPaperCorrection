@@ -1,4 +1,5 @@
-FROM docker.io/library/node:22-slim AS build
+# Node 26 (the current LTS). Astro 7 needs Node >= 22.23.4; CI tests the same major (node-version in .github/workflows/ci.yml).
+FROM docker.io/library/node:26-slim AS build
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
@@ -6,7 +7,7 @@ COPY . .
 ENV ASTRO_TELEMETRY_DISABLED=1
 RUN npm run build
 
-FROM docker.io/library/node:22-slim
+FROM docker.io/library/node:26-slim
 WORKDIR /app
 ENV HOST=0.0.0.0 PORT=4321 NODE_ENV=production
 COPY package*.json ./

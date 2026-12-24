@@ -3,13 +3,17 @@
 
 Tinyauth has no favicon setting, so the gateway serves these files on the login addresses instead of Tinyauth's own icons
 (see `login_assets` in gateway/Caddyfile). Tinyauth's page links /favicon.svg, /favicon-96x96.png, /favicon.ico and /apple-touch-icon.png.
-Needs PyMuPDF (in api/requirements.txt):  .venv/bin/python scripts/make-branding.py
+Needs PyMuPDF, which is intentionally NOT in uv.lock or any image (AGPL; the app itself uses pypdfium2 + reportlab). Run it with:
+  uv run --with pymupdf python scripts/make-branding.py
 """
 import shutil
 import struct
 from pathlib import Path
 
-import fitz
+try:
+    import fitz  # PyMuPDF
+except ImportError as e:
+    raise SystemExit("PyMuPDF is deliberately not in uv.lock or any image (it is AGPL). Run:  uv run --with pymupdf python scripts/make-branding.py") from e
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "web" / "public" / "favicon.svg"

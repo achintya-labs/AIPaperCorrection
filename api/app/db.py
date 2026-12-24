@@ -1,5 +1,7 @@
+from typing import cast
+
 from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import CursorResult, Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.config import get_settings
@@ -8,6 +10,11 @@ from app.config import get_settings
 def is_sqlite(url_or_engine) -> bool:
     name = url_or_engine.dialect.name if isinstance(url_or_engine, Engine) else str(url_or_engine).split(":", 1)[0]
     return name.startswith("sqlite")
+
+
+def rowcount(result) -> int:
+    """Rows an UPDATE/DELETE touched (Session.execute is typed as a plain Result, which has no rowcount)."""
+    return cast(CursorResult, result).rowcount
 
 
 def make_engine(url: str) -> Engine:

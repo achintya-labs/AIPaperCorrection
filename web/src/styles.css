@@ -552,3 +552,12 @@ a.menu-option { text-decoration: none; color: var(--text); }
 .account-new-group { display: grid; gap: .85rem; padding-top: .9rem; border-top: 1px solid var(--border); }
 .account-form input[aria-invalid="true"] { border-color: var(--bad); }
 .field-error { margin: 0; font-size: .84rem; color: var(--bad); }
+
+/* Sortable table headers (TanStack Table): a header-looking button with a small direction arrow. */
+table th button.sort-btn {
+  display: inline-flex; align-items: center; gap: .3rem; padding: 0; border: 0; background: none;
+  font: inherit; text-transform: inherit; letter-spacing: inherit; color: inherit;
+}
+table th button.sort-btn:hover:not(:disabled) { color: var(--text); }
+table th button.sort-btn .sort-arrow { font-size: .7em; opacity: .45; }
+table th[aria-sort="ascending"] .sort-arrow, table th[aria-sort="descending"] .sort-arrow { opacity: 1; color: var(--accent); }

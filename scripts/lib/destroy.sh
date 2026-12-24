@@ -19,7 +19,7 @@ own_images() { # the api, web, claude and gateway images present, every tag
 
 other_images() { # images of other projects that the stack runs on or is built from (keep in step with docker-compose.yml and the Dockerfiles)
   podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(docker\.io/library/postgres:16|docker\.io/lldap/lldap:stable|ghcr\.io/tinyauthapp/tinyauth:[^<]*)$' || true
-  [ "$PUBLISHED" = 1 ] || podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '^docker\.io/library/(node:22-slim|python:3\.12-slim|caddy:2|caddy:2-builder)$' || true
+  [ "$PUBLISHED" = 1 ] || podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '^docker\.io/library/(node:26-slim|python:3\.12-slim|caddy:2|caddy:2-builder)$' || true
 }
 
 project_containers() { # this project's containers only: another checkout on the same server has its own PROJECT_NAME

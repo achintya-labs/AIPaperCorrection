@@ -164,8 +164,12 @@ class LdapDirectory:
         """Change this person's own password: bind as them with the current one (so it is proved), then send the standard password-modify
         request (RFC 3062) on that connection. The read-only account is never involved. Raises WrongPassword, PasswordRejected or DirectoryError."""
         from ldap3.core.exceptions import (
-            LDAPBindError, LDAPConstraintViolationResult, LDAPException, LDAPInsufficientAccessRightsResult,
-            LDAPInvalidCredentialsResult, LDAPUnwillingToPerformResult,
+            LDAPBindError,
+            LDAPConstraintViolationResult,
+            LDAPException,
+            LDAPInsufficientAccessRightsResult,
+            LDAPInvalidCredentialsResult,
+            LDAPUnwillingToPerformResult,
         )
         from ldap3.utils.dn import escape_rdn
 

@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, errMsg } from "../lib/api";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { client, unwrap, errMsg } from "../lib/api";
+import { withQuery } from "./QueryProvider";
 import type { Exam, Submission, SubmissionStatus, UserAdmin } from "../lib/types";
 import { Alert, ConfidenceBadge, DownloadIcon, Person, StatusBadge } from "./ui";
 import { matchesQuery } from "../lib/search";
@@ -18,26 +20,21 @@ function attentionOrder(a: Submission, b: Submission) {
   );
 }
 
-export default function Queue({ isAdmin = false }: { isAdmin?: boolean }) {
-  const [subs, setSubs] = useState<Submission[] | null>(null);
-  const [exams, setExams] = useState<Exam[]>([]);
-  const [tas, setTas] = useState<UserAdmin[]>([]);
-  const [error, setError] = useState("");
+export default withQuery(Queue);
+
+function Queue({ isAdmin = false }: { isAdmin?: boolean }) {
+  const subsQ = useQuery({ queryKey: ["submissions"], queryFn: () => unwrap(client.GET("/submissions")) });
+  const examsQ = useQuery({ queryKey: ["exams"], queryFn: () => unwrap(client.GET("/exams")) });
+  // Only admins see the TA column; a failure to load the directory just leaves TAs as "#id".
+  const usersQ = useQuery({ queryKey: ["auth", "users"], queryFn: () => unwrap(client.GET("/auth/users")), enabled: isAdmin, retry: false });
+  const subs: Submission[] | null = subsQ.data && examsQ.data && !(isAdmin && usersQ.isPending) ? subsQ.data : null;
+  const exams: Exam[] = examsQ.data ?? [];
+  const tas: UserAdmin[] = usersQ.data ?? [];
+  const loadError = subsQ.error ?? examsQ.error;
+  const error = loadError ? errMsg(loadError) : "";
   const [examId, setExamId] = useState("");
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
-
-  useEffect(() => {
-    let alive = true;
-    Promise.all([
-      api<Submission[]>("/submissions"),
-      api<Exam[]>("/exams"),
-      isAdmin ? api<UserAdmin[]>("/auth/users").catch(() => []) : Promise.resolve([]),
-    ])
-      .then(([s, e, u]) => { if (alive) { setSubs(s); setExams(e); setTas(u); } })
-      .catch((e) => { if (alive) setError(errMsg(e)); });
-    return () => { alive = false; };
-  }, [isAdmin]);
 
   const examName = (id: number) => exams.find((e) => e.id === id)?.name ?? `Exam ${id}`;
   const taOf = (id: number) => tas.find((t) => t.id === id);

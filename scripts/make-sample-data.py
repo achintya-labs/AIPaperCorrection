@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Generate a small, self-contained sample exam into ./samples (safe to re-run; it is deterministic).
 
-  .venv/bin/python scripts/make-sample-data.py
+  uv run --with pymupdf python scripts/make-sample-data.py
+
+PyMuPDF is intentionally NOT in uv.lock or any image (AGPL; the app itself uses pypdfium2 + reportlab), so this dev
+script pulls it in on demand.
 
 Produces: the printed question paper, a rubric to import, four students' "handwritten" answer sheets (as scanned
 images inside PDFs) both one-per-student and as one combined PDF, the CSVs the import wizard accepts, a roll-number
@@ -14,7 +17,10 @@ import random
 import textwrap
 from pathlib import Path
 
-import fitz  # PyMuPDF
+try:
+    import fitz  # PyMuPDF
+except ImportError as e:
+    raise SystemExit("PyMuPDF is deliberately not in uv.lock or any image (it is AGPL). Run:  uv run --with pymupdf python scripts/make-sample-data.py") from e
 
 OUT = Path(__file__).resolve().parent.parent / "samples"
 W, H = 595, 842  # A4
@@ -167,7 +173,7 @@ def answer_pages(roll, name, answers, rng):
     write(p1, rng, 40, 62, f"Roll no: {roll}", 14)
     write(p1, rng, 300, 62, f"Name: {name}", 14)
     y = 100
-    for q, prompt, options, _ in QUESTIONS[:4]:
+    for q, _prompt, options, _ in QUESTIONS[:4]:
         write(p1, rng, 40, y, f"{q}", 14)
         ans = answers.get(q)
         if options:
@@ -191,7 +197,7 @@ def answer_pages(roll, name, answers, rng):
                 y += 14
     p2 = blank_sheet(doc, head + " (page 2)")
     y = 80
-    for q, prompt, _, _ in QUESTIONS[4:]:
+    for q, _prompt, _, _ in QUESTIONS[4:]:
         write(p2, rng, 40, y, f"{q}", 14)
         for line in answers.get(q) or ["(left blank)"]:
             write(p2, rng, 90, y, line, 13)

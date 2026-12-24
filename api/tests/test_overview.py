@@ -6,9 +6,17 @@ from fastapi.testclient import TestClient
 
 from app import stats
 from app.main import app
-from app.models import Grade, GradeStatus, Question, Student, Submission, SubmissionStatus, User
+from app.models import (
+    Grade,
+    GradeStatus,
+    Question,
+    Role,
+    Student,
+    Submission,
+    SubmissionStatus,
+    User,
+)
 from app.permissions import Permission, permissions_for
-from app.models import Role
 from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 
 RUBRIC = {"questions": [{"number": "1", "max_points": 6}, {"number": "2", "max_points": 4}]}

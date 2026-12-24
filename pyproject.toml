@@ -1,0 +1,27 @@
+# Dev environment for the whole repo (uv workspace). Runtime dependencies live in api/ and claude/;
+# the images install the hashed requirements.txt files exported from uv.lock (see docs/development.md).
+[project]
+name = "paper-grader-dev"
+version = "0"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+
+[tool.uv.workspace]
+members = ["api", "claude"]
+
+[dependency-groups]
+dev = [
+    "pytest==8.3.*",
+    "respx==0.22.*",  # mocks httpx in the runner-client tests
+    "podman-compose==1.6.*",  # runs the stack with rootless podman: ./run.sh up
+    "actionlint-py>=1.7",  # lints the workflows offline: .venv/bin/actionlint
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pip-audit>=2.7",
+    "testcontainers[postgres]>=4.8",  # throwaway Postgres for api/tests_pg
+    "schemathesis>=4,<5",  # fuzzes the OpenAPI schema (api/tests/test_schemathesis.py)
+]

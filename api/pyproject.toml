@@ -1,0 +1,48 @@
+[project]
+name = "paper-grader-api"
+version = "0"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "fastapi==0.168.*",
+    "uvicorn[standard]==0.58.*",
+    "sqlalchemy==2.0.*",
+    "alembic==1.14.*",
+    "psycopg[binary]==3.2.*",
+    "pydantic-settings==2.16.*",
+    "python-multipart>=0.0.20",
+    "pypdfium2==5.*",
+    "reportlab==4.*",
+    "httpx==0.28.*",
+    "ldap3==2.9.*",
+    "tenacity==9.*",
+    "structlog==25.*",
+    "pillow==13.*",
+    "opencv-python-headless==4.*",
+    "opentelemetry-sdk==1.*",
+    "opentelemetry-exporter-otlp-proto-http==1.*",
+    "opentelemetry-instrumentation-fastapi",
+    "opentelemetry-instrumentation-sqlalchemy",
+    "opentelemetry-instrumentation-httpx",
+    "fsspec==2026.*",
+    "procrastinate==3.12.*",
+]
+
+[project.optional-dependencies]
+# s3://bucket/prefix STORAGE_URL: `uv sync --extra s3` (the image does not install it by default)
+s3 = ["s3fs==2026.*"]
+
+[tool.uv]
+package = false
+
+[tool.mypy]
+files = ["app"]
+check_untyped_defs = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]
+python_version = "3.12"
+
+# routes/moodle.py: one long function whose Optional values are narrowed by control flow mypy can't follow (None checks in earlier branches).
+[[tool.mypy.overrides]]
+module = "app.routes.moodle"
+disable_error_code = ["index", "misc", "assignment", "union-attr", "arg-type"]

@@ -9,6 +9,8 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://grader:grader@localhost:5432/grader"
     storage_dir: str = "./storage"
+    # Empty = local folder STORAGE_DIR. Else an fsspec URL: file:///path or s3://bucket/prefix (s3 needs the optional s3fs extra).
+    storage_url: str = ""
     max_upload_mb: int = 100
 
     cors_origins: str = "http://localhost:4321"
@@ -33,8 +35,12 @@ class Settings(BaseSettings):
     claude_runner_concurrency: int = 2
     claude_runner_max_request_mb: int = 300
     render_dpi: int = 150
+    # Clean up the page images sent to Claude (grayscale, deskew, contrast, downscale). The stored review images are never changed.
+    image_preprocess: bool = False
+    image_max_edge: int = 2000  # longest edge in px for the images sent to Claude; 0 = no limit (only used with IMAGE_PREPROCESS)
     worker_concurrency: int = 2
     job_poll_seconds: float = 2.0
+    log_format: str = "text"  # "json" for one JSON object per line
 
     # Identity comes from Tinyauth (the visitor's session cookie is checked against it, see app/auth/identity.py); LDAP decides who
     # is enrolled and as what, from group membership. The users table is only a cache.

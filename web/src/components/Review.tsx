@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, errMsg } from "../lib/api";
-import type { Grade, RubricVersion, SubmissionDetail, User } from "../lib/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { client, unwrap, ApiError, errMsg } from "../lib/api";
+import type { Grade, RubricVersion, SubmissionDetail } from "../lib/types";
 import { can } from "../lib/access";
 import { confirmBox } from "../lib/dialog";
 import { pageKeyDirection } from "../lib/pageKeys";
 import PdfViewer from "./PdfViewer";
+import { withQuery } from "./QueryProvider";
 import { Alert, ConfidenceBadge, NextIcon, PrevIcon, RegradeIcon, RubricBadge, StatusBadge, fmt } from "./ui";
 
 interface Draft { score: string; feedback: string }
@@ -15,7 +17,9 @@ const baseline = (g: Grade): Draft => ({
   feedback: g.final_feedback ?? g.ai_feedback,
 });
 
-export default function Review({ id }: { id: number }) {
+export default withQuery(Review);
+
+function Review({ id }: { id: number }) {
   const [detail, setDetail] = useState<SubmissionDetail | null>(null);
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});
   const [page, setPage] = useState(1);
@@ -25,8 +29,6 @@ export default function Review({ id }: { id: number }) {
   // Per-grade notice, e.g. "changed by someone else".
   const [notes, setNotes] = useState<Record<number, { tone: "bad" | "warn" | "ok"; text: string }>>({});
   // Re-evaluating a single question (admins): which grade has its panel open, and the rubric version chosen for it.
-  const [canManage, setCanManage] = useState(false);
-  const [versions, setVersions] = useState<RubricVersion[]>([]);
   const [rubricModal, setRubricModal] = useState<Grade | null>(null);
 
   useEffect(() => {
@@ -36,55 +38,65 @@ export default function Review({ id }: { id: number }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [rubricModal]);
 
-  const load = useCallback(async (isAlive: () => boolean = () => true) => {
-    try {
-      const d = await api<SubmissionDetail>(`/submissions/${id}/detail`);
-      if (!isAlive()) return;
-      setDetail(d);
-      setDrafts(Object.fromEntries(d.grades.map((g) => [g.id, baseline(g)])));
-    } catch (e) {
-      if (isAlive()) setError(errMsg(e));
-    }
-  }, [id]);
-  useEffect(() => {
-    let alive = true;
-    load(() => alive);
-    api<User>("/auth/me").then((u) => { if (alive) setCanManage(can(u.permissions, "papers.manage")); }).catch(() => {});
-    return () => { alive = false; };
-  }, [load]);
-  const examId = detail?.exam_id;
-  useEffect(() => {
-    if (examId == null) return;
-    let alive = true;
-    api<RubricVersion[]>(`/exams/${examId}/rubrics`).then((v) => { if (alive) setVersions(v); }).catch(() => {});
-    return () => { alive = false; };
-  }, [examId]);
+  const qc = useQueryClient();
+  const detailKey = ["submissions", id, "detail"];
+  const fetchDetail = () => unwrap(client.GET("/submissions/{submission_id}/detail", { params: { path: { submission_id: id } } })) as Promise<SubmissionDetail>;
 
-  // While a question is being re-evaluated, look for the result every few seconds. A grade that came back changed (a new version) is
-  // replaced and its draft reset; the others only take over the re-evaluation status, so edits in progress are not lost.
+  // While a question is being re-evaluated, look for the result every 3 s (and not otherwise). A grade that came back changed (a new
+  // version) is replaced and its draft reset; the others only take over the re-evaluation status, so edits in progress are not lost.
   const detailRef = useRef<SubmissionDetail | null>(null);
   detailRef.current = detail;
   const waiting = detail?.grades.some((g) => g.regrade_status === "queued" || g.regrade_status === "processing") ?? false;
+  const detailQ = useQuery({ queryKey: detailKey, queryFn: fetchDetail, refetchInterval: waiting ? 3000 : false });
+  const appliedRef = useRef<SubmissionDetail | null>(null);
   useEffect(() => {
-    if (!waiting) return;
-    let alive = true;
-    const t = setInterval(async () => {
-      try {
-        const d = await api<SubmissionDetail>(`/submissions/${id}/detail`);
-        const cur = detailRef.current;
-        if (!alive || !cur) return;
-        const changed = new Set<number>();
-        const grades = d.grades.map((n) => {
-          const old = cur.grades.find((g) => g.id === n.id);
-          if (!old || old.version !== n.version) { changed.add(n.id); return n; }
-          return { ...old, regrade_status: n.regrade_status, regrade_error: n.regrade_error, regrade_rubric_version: n.regrade_rubric_version };
-        });
-        setDetail({ ...cur, status: d.status, rubric_versions: d.rubric_versions, grades });
-        if (changed.size) setDrafts((all) => ({ ...all, ...Object.fromEntries(grades.filter((g) => changed.has(g.id)).map((g) => [g.id, baseline(g)])) }));
-      } catch { /* try again on the next tick */ }
-    }, 3000);
-    return () => { alive = false; clearInterval(t); };
-  }, [waiting, id]);
+    const d = detailQ.data;
+    if (!d || appliedRef.current === d) return;
+    appliedRef.current = d;
+    const cur = detailRef.current;
+    if (!cur) {
+      setDetail(d);
+      setDrafts(Object.fromEntries(d.grades.map((g) => [g.id, baseline(g)])));
+      return;
+    }
+    const changed = new Set<number>();
+    const grades = d.grades.map((n) => {
+      const old = cur.grades.find((g) => g.id === n.id);
+      if (!old || old.version !== n.version) { changed.add(n.id); return n; }
+      return { ...old, regrade_status: n.regrade_status, regrade_error: n.regrade_error, regrade_rubric_version: n.regrade_rubric_version };
+    });
+    setDetail({ ...cur, status: d.status, rubric_versions: d.rubric_versions, grades });
+    if (changed.size) setDrafts((all) => ({ ...all, ...Object.fromEntries(grades.filter((g) => changed.has(g.id)).map((g) => [g.id, baseline(g)])) }));
+  }, [detailQ.data]);
+  const loadError = detailQ.error ? errMsg(detailQ.error) : "";
+
+  const meQ = useQuery({ queryKey: ["auth", "me"], queryFn: () => unwrap(client.GET("/auth/me")), retry: false });
+  const canManage = meQ.data ? can(meQ.data.permissions, "papers.manage") : false;
+  const examId = detail?.exam_id;
+  const versionsQ = useQuery({
+    queryKey: ["exams", examId, "rubrics"],
+    queryFn: () => unwrap(client.GET("/exams/{exam_id}/rubrics", { params: { path: { exam_id: examId! } } })),
+    enabled: examId != null,
+    retry: false,
+  });
+  const versions: RubricVersion[] = versionsQ.data ?? [];
+
+  // The three writes. Callers keep the try/catch below, so a 409 reaches them as an ApiError carrying the current grade.
+  const saveM = useMutation({
+    mutationFn: ({ g, d }: { g: Grade; d: Draft }) =>
+      unwrap(client.PATCH("/grades/{grade_id}", { params: { path: { grade_id: g.id } }, body: { version: g.version, final_score: Number(d.score), final_feedback: d.feedback } })) as Promise<Grade>,
+  });
+  const regradeM = useMutation({
+    mutationFn: ({ g, target }: { g: Grade; target: number }) =>
+      unwrap(client.POST("/grades/{grade_id}/regrade", { params: { path: { grade_id: g.id } }, body: { rubric_version: target, force: g.status !== "pending" } })),
+  });
+  const unapproveM = useMutation({
+    mutationFn: (g: Grade) =>
+      unwrap(client.POST("/grades/{grade_id}/unapprove", { params: { path: { grade_id: g.id } }, body: { version: g.version } })) as Promise<Grade>,
+  });
+  const completeM = useMutation({
+    mutationFn: () => client.POST("/submissions/{submission_id}/complete", { params: { path: { submission_id: id } } }),
+  });
 
   // A new page starts at its top, not wherever the previous one was scrolled to.
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -130,7 +142,7 @@ export default function Review({ id }: { id: number }) {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  if (error && !detail) return <div className="review-screen"><Alert tone="bad">{error}</Alert></div>;
+  if ((error || loadError) && !detail) return <div className="review-screen"><Alert tone="bad">{error || loadError}</Alert></div>;
   if (!detail) return <div className="review-screen"><p className="muted">Loading…</p></div>;
 
   const locked = !!detail.locked; // the exam is locked for TAs: read-only
@@ -169,10 +181,7 @@ export default function Review({ id }: { id: number }) {
     setBusy(g.id);
     setNotes((n) => { const { [g.id]: _, ...rest } = n; return rest; });
     try {
-      const updated = await api<Grade>(`/grades/${g.id}`, {
-        method: "PATCH",
-        json: { version: g.version, final_score: Number(d.score), final_feedback: d.feedback },
-      });
+      const updated = await saveM.mutateAsync({ g, d });
       replaceGrade(updated);
       setDrafts((all) => ({ ...all, [g.id]: baseline(updated) }));
       setNotes((n) => ({ ...n, [g.id]: { tone: "ok", text: updated.status === "reviewed" ? "Approved" : "Saved your changes" } }));
@@ -217,10 +226,7 @@ export default function Review({ id }: { id: number }) {
     setBusy(g.id);
     setNotes((n) => { const { [g.id]: _, ...rest } = n; return rest; });
     try {
-      const r = await api<{ rubric_version: number }>(`/grades/${g.id}/regrade`, {
-        method: "POST",
-        json: { rubric_version: target, force: g.status !== "pending" },
-      });
+      const r = await regradeM.mutateAsync({ g, target });
       replaceGrade({ ...g, regrade_status: "queued", regrade_error: null, regrade_rubric_version: r.rubric_version });
     } catch (e) {
       setNotes((n) => ({ ...n, [g.id]: { tone: "bad", text: errMsg(e) } }));
@@ -238,7 +244,7 @@ export default function Review({ id }: { id: number }) {
     setBusy(g.id);
     setNotes((n) => { const { [g.id]: _, ...rest } = n; return rest; });
     try {
-      const updated = await api<Grade>(`/grades/${g.id}/unapprove`, { method: "POST", json: { version: g.version } });
+      const updated = await unapproveM.mutateAsync(g);
       replaceGrade(updated);
       setDrafts((all) => ({ ...all, [g.id]: baseline(updated) }));
     } catch (e) {
@@ -275,8 +281,11 @@ export default function Review({ id }: { id: number }) {
     }))) return;
     setBusy("complete");
     try {
-      await api(`/submissions/${id}/complete`, { method: "POST" });
-      await load();
+      await completeM.mutateAsync();
+      const d = await qc.fetchQuery({ queryKey: detailKey, queryFn: fetchDetail, staleTime: 0 });
+      appliedRef.current = d;
+      setDetail(d);
+      setDrafts(Object.fromEntries(d.grades.map((g) => [g.id, baseline(g)])));
     } catch (e) {
       setError(errMsg(e));
     } finally {

@@ -1,6 +1,8 @@
 import SelectMenu from "./SelectMenu";
-import { useEffect, useState } from "react";
-import { api, ApiError, errMsg } from "../lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useFieldArray, useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { api, client, unwrap, ApiError, errMsg } from "../lib/api";
 import type { AutoSplitResult, ImportItem, ImportResult, UserAdmin } from "../lib/types";
 import { Alert, ConfidenceBadge } from "./ui";
 import { autoSplitButton, isSplitInFlight } from "../lib/importState";
@@ -8,23 +10,16 @@ import { matchesQuery } from "../lib/search";
 import { downloadBlob } from "../lib/uiHelpers";
 import SearchBox, { NoMatches } from "./SearchBox";
 import TaMultiSelect from "./TaMultiSelect";
+import { splitFieldErrors, splitProblems, splitsSchema, type SplitItem, type SplitsForm } from "../lib/splitSchema";
 
 type Layout = "files" | "combined" | "auto";
 type Assign = "" | "csv" | "round_robin" | "none";
 
-interface EditableSplit {
-  _key: number;
-  student_external_id: string;
-  student_name: string;
-  first_page: number;
-  last_page: number;
-  confidence: number | null;
-  ta_ids: number[];
-}
+/** One proposed paper in the split editor (the form's field-array item). */
+type EditableSplit = SplitItem;
 
-let nextSplitKey = 1;
 const toEditable = (list: AutoSplitResult["splits"]): EditableSplit[] =>
-  list.map((sp) => ({ ...sp, _key: nextSplitKey++, ta_ids: [] }));
+  list.map((sp) => ({ ...sp, ta_ids: [] }));
 
 const TEMPLATES: Record<Layout, string> = {
   auto: "roll_number,name\n2024CS01,Ann Lee\n2024CS02,Bo Chen\n",
@@ -42,18 +37,25 @@ export default function ImportWizard({ examId }: { examId: number }) {
   const [reviewers, setReviewers] = useState(1);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [autoResult, setAutoResult] = useState<AutoSplitResult | null>(null);
-  const [splits, setSplits] = useState<EditableSplit[]>([]);
   const [tas, setTas] = useState<UserAdmin[]>([]);
   const [bulkTa, setBulkTa] = useState<string>("");
   const [zoomPage, setZoomPage] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // The proposed split is a form (react-hook-form + zod): one field-array item per paper, validated against the PDF's page count.
+  const pageCount = autoResult?.page_count ?? 0;
+  const resolver = useMemo(() => zodResolver(splitsSchema(pageCount)), [pageCount]);
+  const form = useForm<SplitsForm>({ resolver, defaultValues: { splits: [] } });
+  const { control, register, getValues, setValue, reset: resetForm } = form;
+  const { fields, append, remove } = useFieldArray({ control, name: "splits" });
+  const splits = (useWatch({ control, name: "splits" }) ?? []) as EditableSplit[];
+  const setSplits = useCallback((list: EditableSplit[]) => resetForm({ splits: list }), [resetForm]);
   // Bumped to remount the (uncontrolled) file inputs so they never show a file the state has forgotten.
   const [inputKey, setInputKey] = useState(0);
 
   useEffect(() => {
     let alive = true;
-    api<AutoSplitResult[]>(`/exams/${examId}/imports/auto-split`)
+    unwrap(client.GET("/exams/{exam_id}/imports/auto-split", {params: { path: { exam_id: examId } } }))
       .then((jobs) => {
         if (!alive || jobs.length === 0) return;
         const latest = jobs[0];
@@ -65,12 +67,12 @@ export default function ImportWizard({ examId }: { examId: number }) {
       })
       .catch((e) => { if (alive) setError(errMsg(e)); });
     return () => { alive = false; };
-  }, [examId]);
+  }, [examId, setSplits]);
 
   useEffect(() => {
     if (layout !== "auto") return;
     let alive = true;
-    api<UserAdmin[]>("/auth/users")
+    unwrap(client.GET("/auth/users"))
       .then((u) => { if (alive) setTas(u.filter((x) => x.active && x.role === "ta")); })
       .catch((e) => { if (alive) setError(errMsg(e)); });
     return () => { alive = false; };
@@ -84,7 +86,7 @@ export default function ImportWizard({ examId }: { examId: number }) {
     let alive = true;
     const token = autoResult.split_token;
     const timer = setInterval(() => {
-      api<AutoSplitResult>(`/exams/${examId}/imports/auto-split/${token}`)
+      unwrap(client.GET("/exams/{exam_id}/imports/auto-split/{split_token}", { params: { path: { exam_id: examId, split_token: token } } }))
         .then((res) => {
           if (!alive) return;
           setAutoResult(res);
@@ -101,7 +103,7 @@ export default function ImportWizard({ examId }: { examId: number }) {
         });
     }, 3000);
     return () => { alive = false; clearInterval(timer); };
-  }, [splitInFlight, autoResult?.split_token, examId]);
+  }, [splitInFlight, autoResult?.split_token, examId, setSplits]);
 
   useEffect(() => {
     if (zoomPage === null || !autoResult) return;
@@ -149,7 +151,7 @@ export default function ImportWizard({ examId }: { examId: number }) {
       const res = await api<AutoSplitResult>(`/exams/${examId}/imports/auto-split`, { method: "POST", body: fd });
       if (stale) {
         // Replace the failed job rather than leaving it behind (best effort).
-        api(`/exams/${examId}/imports/auto-split/${stale.split_token}`, { method: "DELETE" }).catch(() => {});
+        client.DELETE("/exams/{exam_id}/imports/auto-split/{split_token}", { params: { path: { exam_id: examId, split_token: stale.split_token } } }).catch(() => {});
       }
       setAutoResult(res);
       setSplits(res.status === "ready" ? toEditable(res.splits) : []);
@@ -160,7 +162,7 @@ export default function ImportWizard({ examId }: { examId: number }) {
     if (!autoResult) return;
     setBusy(true); setError("");
     try {
-      await api(`/exams/${examId}/imports/auto-split/${autoResult.split_token}`, { method: "DELETE" });
+      await client.DELETE("/exams/{exam_id}/imports/auto-split/{split_token}", { params: { path: { exam_id: examId, split_token: autoResult.split_token } } });
       setAutoResult(null); setSplits([]); setZoomPage(null);
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
   }
@@ -169,30 +171,32 @@ export default function ImportWizard({ examId }: { examId: number }) {
     if (!autoResult) return;
     setBusy(true); setError("");
     try {
-      const res = await api<AutoSplitResult>(`/exams/${examId}/imports/auto-split/${autoResult.split_token}/retry`, {
-        method: "POST",
-      });
+      const res = await unwrap(
+        client.POST("/exams/{exam_id}/imports/auto-split/{split_token}/retry", { params: { path: { exam_id: examId, split_token: autoResult.split_token } } }),
+      );
       setAutoResult(res);
       setSplits([]);
     } catch (e) { setError(errMsg(e)); } finally { setBusy(false); }
   }
 
-  async function commitAutoSplit() {
+  async function commitAutoSplit(values: SplitsForm) {
     if (!autoResult) return;
     setBusy(true); setError("");
     try {
-      const res = await api<ImportResult>(`/exams/${examId}/imports/auto-split/${autoResult.split_token}/commit`, {
-        method: "POST",
-        json: {
-          items: splits.map((s) => ({
-            student_external_id: s.student_external_id.trim(),
-            student_name: s.student_name.trim(),
-            first_page: s.first_page,
-            last_page: s.last_page,
-            ta_ids: s.ta_ids,
-          })),
-        },
-      });
+      const res = await unwrap(
+        client.POST("/exams/{exam_id}/imports/auto-split/{split_token}/commit", {
+          params: { path: { exam_id: examId, split_token: autoResult.split_token } },
+          body: {
+            items: values.splits.map((s) => ({
+              student_external_id: s.student_external_id.trim(),
+              student_name: s.student_name.trim(),
+              first_page: s.first_page,
+              last_page: s.last_page,
+              ta_ids: s.ta_ids,
+            })),
+          },
+        }),
+      );
       setResult(res);
       setAutoResult(null); setSplits([]); setZoomPage(null);
       setPdfs([]); setRosterCsv(null); setInputKey((k) => k + 1);
@@ -200,14 +204,15 @@ export default function ImportWizard({ examId }: { examId: number }) {
   }
 
   function applyBulkTa() {
+    const setAll = (idsFor: (i: number) => number[]) => getValues("splits").forEach((_, i) => setValue(`splits.${i}.ta_ids`, idsFor(i)));
     if (bulkTa === "") {
-      setSplits((all) => all.map((s) => ({ ...s, ta_ids: [] })));
+      setAll(() => []);
     } else if (bulkTa === "round_robin") {
       if (tas.length === 0) return;
-      setSplits((all) => all.map((s, i) => ({ ...s, ta_ids: [tas[i % tas.length].id] })));
+      setAll((i) => [tas[i % tas.length].id]);
     } else {
       const id = Number(bulkTa);
-      setSplits((all) => all.map((s) => ({ ...s, ta_ids: [id] })));
+      setAll(() => [id]);
     }
   }
 
@@ -227,27 +232,8 @@ export default function ImportWizard({ examId }: { examId: number }) {
     setInputKey((k) => k + 1);
   };
 
-  const splitErrors = (() => {
-    if (!autoResult) return [];
-    const errs: string[] = [];
-    const seen = new Set<string>();
-    const sorted = [...splits].sort((a, b) => a.first_page - b.first_page || a.last_page - b.last_page);
-    let lastEnd = 0;
-    for (const s of sorted) {
-      const sid = s.student_external_id.trim();
-      if (!sid) errs.push("Every paper needs a roll number / student ID.");
-      else if (seen.has(sid)) errs.push(`Duplicate roll number: ${sid}`);
-      seen.add(sid);
-      if (s.first_page < 1 || s.last_page < s.first_page || s.last_page > autoResult.page_count) {
-        errs.push(`Invalid page range ${s.first_page}-${s.last_page} (1..${autoResult.page_count}).`);
-      } else if (s.first_page <= lastEnd) {
-        errs.push(`Page range ${s.first_page}-${s.last_page} overlaps another paper.`);
-      }
-      lastEnd = Math.max(lastEnd, s.last_page);
-    }
-    return [...new Set(errs)];
-  })();
-
+  const splitErrors = autoResult ? splitProblems(splits, autoResult.page_count) : [];
+  const inlineErrors = autoResult ? splitFieldErrors(splits, autoResult.page_count) : {};
 
   const layoutOptions: { value: Layout; title: string; desc: React.ReactNode }[] = [
     { value: "files", title: "One PDF per student", desc: <>Each file is named <span className="mono">&lt;student_id&gt;.pdf</span></> },
@@ -405,18 +391,14 @@ export default function ImportWizard({ examId }: { examId: number }) {
                       ]} />
                   </div>
                   <button type="button" onClick={applyBulkTa}>Apply to all</button>
-                  <button type="button" onClick={() => setSplits((all) => [
-                    ...all,
-                    {
-                      _key: nextSplitKey++,
-                      student_external_id: "",
-                      student_name: "",
-                      first_page: Math.min(autoResult.page_count, (all[all.length - 1]?.last_page ?? 0) + 1),
-                      last_page: autoResult.page_count,
-                      confidence: null,
-                      ta_ids: [],
-                    },
-                  ])}>+ Add paper</button>
+                  <button type="button" onClick={() => append({
+                    student_external_id: "",
+                    student_name: "",
+                    first_page: Math.min(autoResult.page_count, (splits[splits.length - 1]?.last_page ?? 0) + 1),
+                    last_page: autoResult.page_count,
+                    confidence: null,
+                    ta_ids: [],
+                  })}>+ Add paper</button>
                 </div>
               </div>
 
@@ -430,7 +412,8 @@ export default function ImportWizard({ examId }: { examId: number }) {
                 </datalist>
               )}
 
-              {splits.map((sp, idx) => {
+              {fields.map((field, idx) => {
+                const sp = splits[idx] ?? field;
                 const alreadyExists = autoResult.existing_student_ids.includes(sp.student_external_id.trim());
                 const notInAllowed =
                   autoResult.allowed_roll_numbers.length > 0 &&
@@ -440,19 +423,20 @@ export default function ImportWizard({ examId }: { examId: number }) {
                   sp.first_page >= 1 && sp.last_page >= sp.first_page && sp.last_page <= autoResult.page_count
                     ? Array.from({ length: sp.last_page - sp.first_page + 1 }, (_, i) => sp.first_page + i)
                     : [];
-                const update = (patch: Partial<EditableSplit>) =>
-                  setSplits((all) => all.map((x, k) => (k === idx ? { ...x, ...patch } : x)));
+                const rollReg = register(`splits.${idx}.student_external_id`);
+                const rollErr = inlineErrors[`splits.${idx}.student_external_id`];
+                const pageErr = inlineErrors[`splits.${idx}.first_page`] ?? inlineErrors[`splits.${idx}.last_page`];
                 return (
-                  <div key={sp._key} className="card paper">
+                  <div key={field.id} className="card paper">
                     <div className="paper-head">
                       <div className="paper-title">
                         <strong>Paper {idx + 1}</strong>
                         <span className="hint">Pages {sp.first_page}–{sp.last_page}</span>
-                        {sp.confidence !== null && <ConfidenceBadge value={sp.confidence} label="split" />}
+                        {sp.confidence != null && <ConfidenceBadge value={sp.confidence} label="split" />}
                         {alreadyExists && <span className="badge warn">already imported (will skip)</span>}
                         {notInAllowed && <span className="badge warn">not in the roster</span>}
                       </div>
-                      <button className="danger" onClick={() => setSplits((all) => all.filter((_, k) => k !== idx))}
+                      <button className="danger" onClick={() => remove(idx)}
                         disabled={splits.length <= 1}>Remove</button>
                     </div>
 
@@ -460,34 +444,35 @@ export default function ImportWizard({ examId }: { examId: number }) {
                       <div className="field">
                         <label htmlFor={`roll-${idx}`}>Roll number / Student ID</label>
                         <input id={`roll-${idx}`} type="text" list={autoResult.allowed_roll_numbers.length > 0 ? "allowed-rolls" : undefined}
-                          value={sp.student_external_id} placeholder="e.g. 2024CS01"
+                          placeholder="e.g. 2024CS01" aria-invalid={!!rollErr} {...rollReg}
                           onChange={(e) => {
+                            rollReg.onChange(e);
                             const roll = e.target.value;
                             const fromRoster = autoResult.roll_names[roll.trim()];
                             const previous = autoResult.roll_names[sp.student_external_id.trim()];
                             // Fill the name from the roster, but never overwrite one the TA typed.
-                            const fill = fromRoster && (!sp.student_name || sp.student_name === previous);
-                            update(fill ? { student_external_id: roll, student_name: fromRoster } : { student_external_id: roll });
+                            if (fromRoster && (!sp.student_name || sp.student_name === previous)) setValue(`splits.${idx}.student_name`, fromRoster);
                           }} />
+                        {rollErr && <span className="small" style={{ color: "var(--bad)" }}>{rollErr}</span>}
                       </div>
                       <div className="field">
                         <label htmlFor={`name-${idx}`}>Name (optional)</label>
-                        <input id={`name-${idx}`} type="text" value={sp.student_name} placeholder="Student name"
-                          onChange={(e) => update({ student_name: e.target.value })} />
+                        <input id={`name-${idx}`} type="text" placeholder="Student name" {...register(`splits.${idx}.student_name`)} />
                       </div>
                       <div className="field">
                         <label htmlFor={`first-${idx}`}>First page</label>
-                        <input id={`first-${idx}`} type="number" min={1} max={autoResult.page_count} value={sp.first_page}
-                          onChange={(e) => update({ first_page: Number(e.target.value) })} />
+                        <input id={`first-${idx}`} type="number" min={1} max={autoResult.page_count} aria-invalid={!!pageErr}
+                          {...register(`splits.${idx}.first_page`, { valueAsNumber: true })} />
                       </div>
                       <div className="field">
                         <label htmlFor={`last-${idx}`}>Last page</label>
-                        <input id={`last-${idx}`} type="number" min={1} max={autoResult.page_count} value={sp.last_page}
-                          onChange={(e) => update({ last_page: Number(e.target.value) })} />
+                        <input id={`last-${idx}`} type="number" min={1} max={autoResult.page_count} aria-invalid={!!pageErr}
+                          {...register(`splits.${idx}.last_page`, { valueAsNumber: true })} />
+                        {pageErr && <span className="small" style={{ color: "var(--bad)" }}>{pageErr}</span>}
                       </div>
                       <div className="field">
                         <label>Assign TA(s)</label>
-                        <TaMultiSelect tas={tas} selected={sp.ta_ids} onChange={(next) => update({ ta_ids: next })} />
+                        <TaMultiSelect tas={tas} selected={sp.ta_ids} onChange={(next) => setValue(`splits.${idx}.ta_ids`, next)} />
                       </div>
                     </div>
 
@@ -519,7 +504,7 @@ export default function ImportWizard({ examId }: { examId: number }) {
               })}
 
               <div className="actionbar actionbar-plain">
-                <button className="primary" disabled={busy || splits.length === 0 || splitErrors.length > 0} onClick={commitAutoSplit}>
+                <button className="primary" disabled={busy || splits.length === 0 || splitErrors.length > 0} onClick={form.handleSubmit(commitAutoSplit)}>
                   {busy ? "Importing…" : `Import ${splits.length} paper${splits.length === 1 ? "" : "s"}`}
                 </button>
                 <button onClick={discardAutoSplit}>Discard</button>

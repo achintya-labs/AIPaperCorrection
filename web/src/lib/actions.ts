@@ -1,4 +1,4 @@
-import { api, ApiError } from "./api";
+import { client, ApiError } from "./api";
 import { confirmBox, formBox } from "./dialog";
 
 const needsForce = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 409 && /force/.test(e.message);
@@ -16,12 +16,12 @@ export async function deletePaperFlow(paper: { id: number; label: string }): Pro
   });
   if (!ok) return false;
   try {
-    await api(`/submissions/${paper.id}`, { method: "DELETE" });
+    await client.DELETE("/submissions/{submission_id}", { params: { path: { submission_id: paper.id } } });
     return true;
   } catch (e) {
     if (!needsForce(e)) throw e;
     if (!(await confirmBox({ title: "Delete anyway?", message: e.message, confirmLabel: "Delete anyway", danger: true }))) return false;
-    await api(`/submissions/${paper.id}?force=true`, { method: "DELETE" });
+    await client.DELETE("/submissions/{submission_id}", { params: { path: { submission_id: paper.id }, query: { force: true } } });
     return true;
   }
 }
@@ -38,7 +38,7 @@ export async function deleteExamFlow(exam: { id: number; name: string }): Promis
   });
   if (!ok) return false;
   try {
-    await api(`/exams/${exam.id}`, { method: "DELETE" });
+    await client.DELETE("/exams/{exam_id}", { params: { path: { exam_id: exam.id } } });
     return true;
   } catch (e) {
     if (!needsForce(e)) throw e;
@@ -50,7 +50,7 @@ export async function deleteExamFlow(exam: { id: number; name: string }): Promis
       danger: true,
     });
     if (!typed) return false;
-    await api(`/exams/${exam.id}?force=true`, { method: "DELETE" });
+    await client.DELETE("/exams/{exam_id}", { params: { path: { exam_id: exam.id }, query: { force: true } } });
     return true;
   }
 }

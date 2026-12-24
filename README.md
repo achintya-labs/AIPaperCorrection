@@ -28,7 +28,7 @@ Paper Grader helps a teaching team grade scanned, handwritten answer sheets fast
 - **About 3 GB of disk space**
 - **A Claude subscription or an Anthropic API key** (for a whole course, an Anthropic API key is recommended since personal subscriptions have usage limits)
 
-> Working on the code? See [docs/development.md](docs/development.md) for developer setup (you'll also need Git and Node 22).
+> Working on the code? See [docs/development.md](docs/development.md) for developer setup (you'll also need Git and Node 26).
 
 ### Run it
 
@@ -95,3 +95,7 @@ For the full list of options, see [`.env.example`](.env.example) or the [configu
 - [docs/workflows.md](docs/workflows.md) — visual flowcharts of each process
 - [docs/api.md](docs/api.md) — API reference
 - [docs/development.md](docs/development.md) — developing, testing, and releases
+
+## License
+
+Paper Grader is released under the [MIT License](LICENSE).

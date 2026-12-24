@@ -16,7 +16,13 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import db as app_db
-from app.auth.directory import DirectoryError, DirUser, PasswordRejected, WrongPassword, get_directory
+from app.auth.directory import (
+    DirectoryError,
+    DirUser,
+    PasswordRejected,
+    WrongPassword,
+    get_directory,
+)
 from app.auth.identity import Identity, get_identity
 from app.main import app
 from app.models import Role, User

@@ -3,7 +3,15 @@
 from app.grader.base import GraderError
 from app.grader.fake import FakeProvider
 from app.jobs import queue
-from app.models import Grade, GradeStatus, GradingRun, Question, Rubric, Submission, SubmissionStatus
+from app.models import (
+    Grade,
+    GradeStatus,
+    GradingRun,
+    Question,
+    Rubric,
+    Submission,
+    SubmissionStatus,
+)
 from tests.support import TestSession, client, login  # noqa: F401  (fixtures)
 from tests.test_jobs import run, seed, storage, tables  # noqa: F401  (fixtures and helpers)
 
@@ -206,7 +214,9 @@ def test_several_questions_of_one_paper_are_evaluated_in_one_call(storage, clien
 def test_paper_list_shows_how_many_questions_are_being_reevaluated(storage, client):
     exam_id, sid, grades = graded_paper(storage, client)
     add_rubric_v2(exam_id)
-    listed = lambda: client.get(f"/submissions?exam_id={exam_id}").json()[0]["regrading"]
+    def listed():
+        return client.get(f"/submissions?exam_id={exam_id}").json()[0]["regrading"]
+
     assert listed() == 0
     client.post(f"/grades/{grades['1']['id']}/regrade", json={})
     assert listed() == 1

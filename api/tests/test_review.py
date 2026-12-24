@@ -2,16 +2,23 @@ import csv
 import io
 import zipfile
 
-import fitz
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, update
 
 from app import pdf as pdf_mod
-
 from app.main import app
-from app.models import Grade, GradeStatus, Role, Student, Submission, SubmissionStatus, User
+from app.models import (
+    Grade,
+    GradeStatus,
+    Role,
+    Student,
+    Submission,
+    SubmissionStatus,
+    User,
+)
 from app.storage import LocalStorage, get_storage
+from tests import pdfkit
 from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 from tests.test_jobs import run, seed
 
@@ -307,19 +314,18 @@ def test_export_submission_pdf(env):
 
     r = ta.get(f"/submissions/{env.sid}/export.pdf")
     assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
-    with fitz.open(stream=r.content, filetype="pdf") as doc:
-        assert doc.page_count == 4  # marks summary + the 3 answer pages
-        cover = doc[0].get_text()
-        assert "MARKS SUMMARY" in cover and "TOTAL MARKS OBTAINED" in cover and "BREAKDOWN BY SECTION" in cover
-        # The summary page is the same size as the pages after it.
-        assert doc[0].rect == doc[1].rect
-        # Pages are extended to the right so original content is never obscured.
-        assert doc[1].rect.width > 600
-        page1_text = doc[1].get_text()
-        assert "Q1" in page1_text and "TA revised comment" in page1_text
-        # Original page text is still intact on the left.
-        assert "page 0" in page1_text
-        assert "Fake grader: half marks." in doc[2].get_text()
+    assert pdfkit.page_count(r.content) == 4  # marks summary + the 3 answer pages
+    cover = pdfkit.page_text(r.content, 0)
+    assert "MARKS SUMMARY" in cover and "TOTAL MARKS OBTAINED" in cover and "BREAKDOWN BY SECTION" in cover
+    # The summary page is the same size as the pages after it.
+    assert pdfkit.page_size(r.content, 0) == pytest.approx(pdfkit.page_size(r.content, 1))
+    # Pages are extended to the right so original content is never obscured.
+    assert pdfkit.page_size(r.content, 1)[0] > 600
+    page1_text = pdfkit.page_text(r.content, 1)
+    assert "Q1" in page1_text and "TA revised comment" in page1_text
+    # Original page text is still intact on the left.
+    assert "page 0" in page1_text
+    assert "Fake grader: half marks." in pdfkit.page_text(r.content, 2)
 
     assert env.as_user("out@x.io").get(f"/submissions/{env.sid}/export.pdf").status_code == 404
     assert env.admin.get("/submissions/9999/export.pdf").status_code == 404
@@ -331,10 +337,10 @@ def test_export_exam_zip(env):
     with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
         names = zf.namelist()
         assert names == ["s0.pdf"]
-        with fitz.open(stream=zf.read("s0.pdf"), filetype="pdf") as doc:
-            assert doc.page_count == 4
-            assert "TOTAL MARKS OBTAINED" in doc[0].get_text()
-            assert "Fake grader: half marks." in doc[1].get_text()
+        pdf_bytes = zf.read("s0.pdf")
+        assert pdfkit.page_count(pdf_bytes) == 4
+        assert "TOTAL MARKS OBTAINED" in pdfkit.page_text(pdf_bytes, 0)
+        assert "Fake grader: half marks." in pdfkit.page_text(pdf_bytes, 1)
 
     # A TA may download, but only the papers assigned to them (and nothing once the exam is locked).
     ta_zip = env.as_user("ta@x.io").get(f"/exams/{env.exam_id}/export.zip")
@@ -344,10 +350,7 @@ def test_export_exam_zip(env):
 
 
 def test_annotate_pdf_expands_height_for_long_comments():
-    with fitz.open() as src:
-        p = src.new_page(width=400, height=200)
-        p.insert_text((40, 60), "Student answer")
-        raw = src.tobytes()
+    raw = pdfkit.make_pdf([(400, 200, [(40, 60, "Student answer", 11)])])
 
     assert pdf_mod.annotate_pdf(raw, {}) == raw
 
@@ -356,32 +359,30 @@ def test_annotate_pdf_expands_height_for_long_comments():
         raw,
         {1: [pdf_mod.QuestionComment(question_number="1", score=3.5, max_points=5, feedback=long_feedback)]},
     )
-    with fitz.open(stream=out, filetype="pdf") as doc:
-        assert doc[0].rect.width == pytest.approx(640.0)
-        assert doc[0].rect.height > 200.0
-        txt = doc[0].get_text()
-        assert "Student answer" in txt
-        assert "Detailed feedback sentence." in txt
+    w, h = pdfkit.page_size(out, 0)
+    assert w == pytest.approx(640.0)
+    assert h > 200.0
+    txt = pdfkit.page_text(out, 0)
+    assert "Student answer" in txt
+    assert "Detailed feedback sentence." in txt
 
 
 def test_cover_page_sums_marks_per_section():
-    with fitz.open() as src:
-        src.new_page(width=300, height=400)
-        raw = src.tobytes()
+    raw = pdfkit.make_pdf([(300, 400)])
     secs = [
         pdf_mod.SectionScore("Section I", 3, 4, (("I.1", 2, 2), ("I.2", 1, 2))),
         pdf_mod.SectionScore("Section II", 5, 6, (("II.1", 5, 6),)),
     ]
     out = pdf_mod.add_cover_page(raw, "Physics Final", "S1 · Ann", secs, "Some marks are unreviewed.")
-    with fitz.open(stream=out, filetype="pdf") as doc:
-        assert doc.page_count == 2 and doc[0].rect == doc[1].rect
-        text = doc[0].get_text()
-        assert "Physics Final" in text and "S1" in text and "8" in text and "10" in text  # 3+5 of 4+6
-        assert "Section I" in text and "Section II" in text and "Some marks are unreviewed." in text
+    assert pdfkit.page_count(out) == 2 and pdfkit.page_size(out, 0) == pytest.approx(pdfkit.page_size(out, 1))
+    text = pdfkit.page_text(out, 0)
+    assert "Physics Final" in text and "S1" in text and "8" in text and "10" in text  # 3+5 of 4+6
+    assert "Section I" in text and "Section II" in text and "Some marks are unreviewed." in text
 
 
 def test_sections_group_by_question_number_prefix():
     from types import SimpleNamespace as NS
+
     from app.routes.review import _sections
 
     def g(num, pos, score, mx):
@@ -401,30 +402,30 @@ def test_reviewer_note_is_visible_to_the_ta_but_never_exported(env):
         assert g["ai_note"] == "Reviewer note: produced by the fake grader."  # shown in the review screen
 
     r = ta.get(f"/submissions/{env.sid}/export.pdf")
-    with fitz.open(stream=r.content, filetype="pdf") as doc:
-        assert "Reviewer note" not in "".join(p.get_text() for p in doc)  # not in the student-facing PDF
+    assert "Reviewer note" not in pdfkit.all_text(r.content)  # not in the student-facing PDF
 
     csv_text = env.admin.get(f"/exams/{env.exam_id}/export.tsv").text
     assert "Reviewer note" not in csv_text
 
 
-def _png_page(text, w=300, h=420):
-    with fitz.open() as d:
-        p = d.new_page(width=w, height=h)
-        p.insert_text((20, 40), text, fontsize=20)
-        return p.get_pixmap(dpi=72).tobytes("png")
+_png_page = pdfkit.png_page
+
+
+def _png_size(png: bytes) -> tuple[int, int]:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(png)) as im:
+        return im.size
 
 
 def test_contact_sheets_tile_the_top_of_many_pages():
     pages = [(i, _png_page(f"ROLL {i}")) for i in range(1, 14)]
     sheets = pdf_mod.contact_sheets(pages, top_fraction=0.4)
     assert [s.pages for s in sheets] == [(1, 2, 3, 4, 5, 6), (7, 8, 9, 10, 11, 12), (13,)]
-    with fitz.open(stream=sheets[0].png, filetype="png") as img:
-        assert img.page_count == 1
-    pm = fitz.Pixmap(sheets[0].png)
-    assert pm.width == 2 * 740 and pm.height <= 1500  # never taller than the model reads sharply
+    width, height = _png_size(sheets[0].png)
+    assert width == 2 * 740 and height <= 1500  # never taller than the model reads sharply
     # the last sheet only has one row
-    assert fitz.Pixmap(sheets[2].png).height < pm.height
+    assert _png_size(sheets[2].png)[1] < height
     assert pdf_mod.contact_sheets([]) == []
 
 
@@ -433,7 +434,7 @@ def test_taller_crops_put_fewer_pages_on_a_sheet():
     top = pdf_mod.contact_sheets(pages, top_fraction=0.4)
     full = pdf_mod.contact_sheets(pages, top_fraction=1.0)
     assert max(len(s.pages) for s in full) < max(len(s.pages) for s in top)
-    assert all(fitz.Pixmap(s.png).height <= 1500 for s in full)
+    assert all(_png_size(s.png)[1] <= 1500 for s in full)
 
 
 def test_a_page_that_is_not_an_image_is_reported_by_number():
@@ -444,29 +445,24 @@ def test_a_page_that_is_not_an_image_is_reported_by_number():
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_export_keeps_the_orientation_of_rotated_scans(rotation):
     """A scan marked /Rotate (common from scanners and PDF viewers) must look the same in the export as it does in
-    the app. show_pdf_page alone dropped the rotation, so these came out upside down or sideways."""
-    with fitz.open() as d:
-        p = d.new_page(width=400, height=300)
-        p.insert_text((30, 60), "HELLO top-left", fontsize=24)
-        p.insert_text((250, 280), "bottom-right", fontsize=14)
-        p.set_rotation(rotation)
-        raw = d.tobytes()
-    with fitz.open(stream=raw, filetype="pdf") as src:
-        shown = src[0].get_pixmap(dpi=40)  # what the app renders and Claude sees
-        w, h = src[0].rect.width, src[0].rect.height
+    the app. a form XObject placed without the page's /Rotate dropped the rotation, so these came out upside down or sideways."""
+    raw = pdfkit.make_pdf([(400, 300, [(30, 60, "HELLO top-left", 24), (250, 280, "bottom-right", 14)])], rotation=rotation)
+    shown = pdfkit.render(raw, 0, dpi=40)  # what the app renders and Claude sees
+    w, h = pdfkit.page_size(raw, 0)
     out = pdf_mod.annotate_pdf(raw, {1: [pdf_mod.QuestionComment("1", 1, 2, "fb")]})
-    with fitz.open(stream=out, filetype="pdf") as doc:
-        exported = doc[0].get_pixmap(dpi=40, clip=fitz.Rect(0, 0, w, h))  # the answer-sheet part, not the margin
-    assert (shown.width, shown.height) == (exported.width, exported.height)
-    diff = sum(abs(a - b) for a, b in zip(shown.samples, exported.samples)) / len(shown.samples)
-    assert diff < 0.5, f"export differs from the page as shown (mean pixel difference {diff:.2f})"
+    # the answer-sheet part of the export, not the margin (minus the last pixel column, where the margin's edge bleeds in)
+    box = (0, 0, shown.width - 2, shown.height - 2)
+    shown = shown.crop(box)
+    exported = pdfkit.render(out, 0, dpi=40).crop(box)
+    assert pdfkit.page_size(out, 0)[0] == pytest.approx(w + 240.0)
+    diff = sum(abs(a - b) for a, b in zip(shown.tobytes(), exported.tobytes())) / len(shown.tobytes())
+    # Text inside a form XObject antialiases slightly differently (~0.5); a wrong orientation scores 4 or more.
+    assert diff < 1.0, f"export differs from the page as shown (mean pixel difference {diff:.2f})"
 
 
 def test_exported_pdf_is_byte_for_byte_repeatable():
     """The Moodle export announces a ZIP part's size from one render and serves it from another: they must be the same bytes
-    (PyMuPDF otherwise writes a new random trailer /ID each time, which changes the length by a few bytes)."""
-    with fitz.open() as src:
-        src.new_page(width=300, height=400)
-        raw = src.tobytes()
+    (a PDF library otherwise writes a new random trailer /ID or timestamp each time, which changes the length by a few bytes)."""
+    raw = pdfkit.make_pdf([(300, 400)])
     once = pdf_mod.add_cover_page(pdf_mod.annotate_pdf(raw, {}), "Exam", "S1 · Ann", [], "")
     assert {pdf_mod.add_cover_page(pdf_mod.annotate_pdf(raw, {}), "Exam", "S1 · Ann", [], "") for _ in range(20)} == {once}

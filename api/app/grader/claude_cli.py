@@ -12,10 +12,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-log = logging.getLogger("grader.claude_cli")
-
 import httpx
 from pydantic import ValidationError
+from tenacity import (
+    Retrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
 
 from app.grader.base import (
     GraderError,
@@ -31,6 +35,8 @@ from app.grader.base import (
     validation_message,
 )
 from app.grader.usage import exhausted_until, windows_from_events
+
+log = logging.getLogger("grader.claude_cli")
 
 PROMPT = """\
 You are grading a student's handwritten exam paper against a rubric.
@@ -317,9 +323,9 @@ class LocalExecutor:
                     timeout=timeout,
                 )
             except subprocess.TimeoutExpired:
-                raise ExecTimeout(f"Claude CLI timed out after {timeout}s")
+                raise ExecTimeout(f"Claude CLI timed out after {timeout}s") from None
             except OSError as e:
-                raise GraderError(f"Could not run Claude CLI: {e}")
+                raise GraderError(f"Could not run Claude CLI: {e}") from e
         if not inline_images:
             return ExecResult(proc.returncode, proc.stdout, proc.stderr)
         return ExecResult(proc.returncode, extract_result_event(proc.stdout), proc.stderr, windows_from_events(proc.stdout))
@@ -358,13 +364,25 @@ class RemoteExecutor:
         self.headers = {"Authorization": f"Bearer {token}"}
         self.client = client or httpx.Client()
 
+    # Only a refused/failed connection is retried (e.g. the runner container is restarting): nothing reached it, so nothing was
+    # billed. A timeout or a 5xx on POST /run may mean it is still grading, and retrying would pay for the paper twice.
+    # Tests set this to tenacity.wait_none().
+    retry_wait = wait_exponential_jitter(initial=0.5, max=4)
+
     def _request(self, method: str, path: str, timeout: float, **kw) -> httpx.Response:
         try:
-            r = self.client.request(method, f"{self.url}{path}", headers=self.headers, timeout=timeout, **kw)
+            for attempt in Retrying(
+                retry=retry_if_exception_type(httpx.ConnectError),
+                stop=stop_after_attempt(3),
+                wait=self.retry_wait,
+                reraise=True,
+            ):
+                with attempt:
+                    r = self.client.request(method, f"{self.url}{path}", headers=self.headers, timeout=timeout, **kw)
         except httpx.TimeoutException:
-            raise ExecTimeout("Claude runner did not answer in time")
+            raise ExecTimeout("Claude runner did not answer in time") from None
         except httpx.HTTPError as e:
-            raise GraderError(f"Claude runner unreachable: {e}")
+            raise GraderError(f"Claude runner unreachable: {e}") from e
         if r.status_code == 504:
             raise ExecTimeout("Claude CLI timed out in the runner")
         if r.status_code in (401, 403):
@@ -435,7 +453,7 @@ class ClaudeCliProvider(GraderProvider):
         self._quota_seen = datetime.now(timezone.utc)
         self._quota_lock = threading.Lock()
         if name:
-            self.name = name
+            self.name = name  # type: ignore[misc]  # per-instance override of the class-level default
 
     def _note_quota(self, proc: ExecResult) -> None:
         """Remember the plan limits the CLI reported on this call (even a failed one: that is when it says 'rejected')."""
@@ -474,7 +492,7 @@ class ClaudeCliProvider(GraderProvider):
             envelope = json.loads(proc.stdout)
         except json.JSONDecodeError:
             log.warning("claude cli non-json stdout=%r stderr=%r", proc.stdout[:1000], proc.stderr[:500])
-            raise GraderError("Claude CLI did not return JSON", retryable=True)
+            raise GraderError("Claude CLI did not return JSON", retryable=True) from None
         if envelope.get("is_error"):
             log.warning("claude cli is_error envelope=%r", str(envelope)[:1000])
             raise GraderError(_explain(f"Claude CLI reported an error: {str(envelope.get('result'))[:500]}"))
@@ -490,7 +508,7 @@ class ClaudeCliProvider(GraderProvider):
                     envelope.get("structured_output"),
                     str(raw_result)[:1000],
                 )
-                raise GraderError("Response contained no structured output", retryable=True)
+                raise GraderError("Response contained no structured output", retryable=True) from None
         if isinstance(payload, str):
             try:
                 payload = json.loads(self._strip_fences(payload))
@@ -503,7 +521,7 @@ class ClaudeCliProvider(GraderProvider):
         except ValidationError as e:
             msg = validation_message(e)
             log.warning("claude cli schema mismatch (%s): payload=%r", msg, str(payload)[:1500])
-            raise GraderError(f"Output did not match the schema: {msg}", retryable=True)
+            raise GraderError(f"Output did not match the schema: {msg}", retryable=True) from e
         return result, envelope
 
     def _attempt_lean(
@@ -551,7 +569,7 @@ class ClaudeCliProvider(GraderProvider):
         overlapping chunks whose answers are merged (merge_chunk_splits).
         """
         # Imported here, not at the top: the dedicated `claude` container imports this module for its runner but has no
-        # PyMuPDF installed (only the worker, which builds the sheets, does).
+        # PDF libraries installed (only the worker, which builds the sheets, does).
         from app import pdf
 
         if not pages:
@@ -560,7 +578,7 @@ class ClaudeCliProvider(GraderProvider):
         try:
             sheets = pdf.contact_sheets([(p.index, p.png) for p in pages], top_fraction=self.split_top_fraction)
         except pdf.PdfError as e:
-            raise GraderError(str(e))
+            raise GraderError(str(e)) from e
         step = max(1, SHEETS_PER_REQUEST - SHEET_OVERLAP)
         chunks = [sheets[i : i + SHEETS_PER_REQUEST] for i in range(0, len(sheets), step)]
         if len(chunks) > 1 and len(chunks[-1]) <= SHEET_OVERLAP:
@@ -574,7 +592,7 @@ class ClaudeCliProvider(GraderProvider):
         try:
             check_split_result(merged, total, allowed_roll_numbers=allowed_roll_numbers)
         except GraderError as e:
-            raise GraderError(f"The combined result of {len(parts)} parts is not valid: {e}")
+            raise GraderError(f"The combined result of {len(parts)} parts is not valid: {e}") from e
         return merged
 
     def _split_chunk(

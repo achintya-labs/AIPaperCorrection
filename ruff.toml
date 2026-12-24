@@ -1,0 +1,16 @@
+target-version = "py312"
+extend-exclude = ["api/alembic/versions"]
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B", "I"]
+ignore = ["B905"]  # zip(strict=True) would start raising where it now truncates: a behaviour change, not a lint fix
+
+[lint.per-file-ignores]
+"*" = ["E702"]  # the repo writes short one-liners with `;` on purpose
+"api/tests/**" = ["F811"]  # tests take shared fixtures (client, directory...) as arguments after importing them from support
+
+[lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.File", "fastapi.Form", "fastapi.Body", "fastapi.Header"]  # B008: FastAPI's own idiom
+
+[lint.isort]
+known-first-party = ["app", "tests"]

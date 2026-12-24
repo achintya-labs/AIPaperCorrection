@@ -7,9 +7,14 @@ from pydantic import BaseModel, Field, computed_field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.auth import identity
-from app.auth import current_user, require_admin, require_permission, sso
-from app.auth.directory import Directory, DirectoryError, PasswordRejected, WrongPassword, get_directory
+from app.auth import current_user, identity, require_admin, require_permission, sso
+from app.auth.directory import (
+    Directory,
+    DirectoryError,
+    PasswordRejected,
+    WrongPassword,
+    get_directory,
+)
 from app.config import get_settings
 from app.db import get_db
 from app.models import Grade, Role, User, submission_tas
@@ -27,7 +32,7 @@ class UserOut(BaseModel):
 
     model_config = {"from_attributes": True}
 
-    @computed_field  # what the role may do (app/permissions.py); the web app shows or hides pages and tabs from this
+    @computed_field  # type: ignore[prop-decorator]  # what the role may do (app/permissions.py); the web app shows or hides pages and tabs from this
     @property
     def permissions(self) -> list[str]:
         return sorted(p.value for p in permissions_for(self.role))
@@ -48,12 +53,12 @@ def _admin_out(db: Session, users: list[User]) -> list[UserAdminOut]:
             select(submission_tas.c.user_id, func.count())
             .where(submission_tas.c.user_id.in_(ids))
             .group_by(submission_tas.c.user_id)
-        ).all()
+        ).tuples().all()
     )
     reviewed = dict(
         db.execute(
             select(Grade.reviewed_by, func.count()).where(Grade.reviewed_by.in_(ids)).group_by(Grade.reviewed_by)
-        ).all()
+        ).tuples().all()
     )
     return [
         UserAdminOut(
@@ -137,11 +142,11 @@ def change_password(
         with _failures_lock:
             _failures.setdefault(user.id, []).append(now)
         log.warning("password change refused for uid %s: wrong current password", user.ldap_uid)
-        raise HTTPException(400, "Your current password is not correct")
+        raise HTTPException(400, "Your current password is not correct") from None
     except PasswordRejected as e:
-        raise HTTPException(422, str(e))
+        raise HTTPException(422, str(e)) from e
     except DirectoryError:
-        raise HTTPException(503, "The user directory is unavailable")
+        raise HTTPException(503, "The user directory is unavailable") from None
     with _failures_lock:
         _failures.pop(user.id, None)
     log.info("password changed for uid %s", user.ldap_uid)

@@ -5,12 +5,23 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app import deletion
 from app.auth import current_user, require_permission
 from app.db import get_db
-from app import deletion
+from app.models import (
+    Exam,
+    Grade,
+    GradeStatus,
+    Question,
+    Role,
+    Rubric,
+    Student,
+    Submission,
+    SubmissionStatus,
+    User,
+)
 from app.permissions import Permission, permissions_for
 from app.routes.exams import visible_exams
-from app.models import Exam, Grade, GradeStatus, Question, Role, Rubric, Student, Submission, SubmissionStatus, User
 from app.storage import Storage, get_storage
 
 router = APIRouter(tags=["submissions"])

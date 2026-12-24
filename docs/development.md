@@ -11,7 +11,7 @@ Run this once after cloning:
 ```
 
 It sets up three things:
-1. A `.venv` directory with `pytest`, `podman-compose`, `actionlint`, and the API dependencies from `requirements-dev.txt`.
+1. A `.venv` directory (Python 3.12, like the images) with `pytest`, `ruff`, `mypy`, `pip-audit`, `schemathesis`, `testcontainers`, `podman-compose`, `actionlint` and the API dependencies, installed from `uv.lock` with [uv](https://docs.astral.sh/uv/) (install it first).
 2. Frontend dependencies via `npm ci` inside `web/`.
 3. The local Git commit hook (`git config core.hooksPath .githooks`).
 
@@ -21,9 +21,11 @@ Here is where dependencies are declared:
 
 | File | What's in it |
 |---|---|
-| `api/requirements.txt` | **Runtime** dependencies only—this is what the API and worker images install |
-| `claude/requirements.txt` | Runtime dependencies for the Claude runner image |
-| `requirements-dev.txt` | Full dev environment: includes `api/requirements.txt`, plus `pytest`, `podman-compose`, and `actionlint` |
+| `api/pyproject.toml`, `claude/pyproject.toml` | **Runtime** dependencies (version ranges) of the API/worker and the Claude runner image; `api/pyproject.toml` also holds the mypy settings |
+| `pyproject.toml` (root) | The uv workspace and the `dev` group (pytest, ruff, mypy, pip-audit, schemathesis, testcontainers, podman-compose, actionlint) |
+| `uv.lock` | Every version and hash, for the whole workspace. `uv lock --upgrade` to update, then `./scripts/export-requirements.sh` |
+| `api/requirements.txt`, `claude/requirements.txt` | **Generated** from `uv.lock` (pinned, hashed, transitive deps included); the images install them with `pip install --require-hashes`. CI fails if they are stale |
+| `ruff.toml` | Lint rules (`E4 E7 E9 F B I`; `api/alembic/versions` excluded): `.venv/bin/ruff check api scripts` |
 | `web/package.json`, `package-lock.json` | Web dependencies; the lockfile is used by `npm ci` locally, in CI, and in the image |
 
 ## Everyday commands
@@ -36,7 +38,7 @@ Under the hood, `run.sh` mostly parses arguments and dispatches to POSIX shell l
 |---|---|
 | `./run.sh dev test` | Runs the same checks as the commit hook and CI: API tests, web unit tests, type check, and the `openapi.json` check |
 | `./run.sh dev test-api` / `dev test-web` | Runs just the API tests or just the web tests |
-| `./run.sh dev test-pg` | Runs the Postgres-only tests against a temporary container using Podman |
+| `./run.sh dev test-pg` | Runs the Postgres-only tests against a temporary container (testcontainers) |
 | `./run.sh dev test-claude` | Runs a live smoke test against the running `claude` container |
 | `./run.sh dev lint` | Lints the GitHub workflows with `actionlint` from `.venv` |
 | `./run.sh up` / `down` / `restart` | Starts (building images from your checkout), stops and removes containers, or restarts them. Data in `./data` is preserved |
@@ -55,9 +57,10 @@ Most tests run fast against in-memory SQLite so you get quick feedback. Because 
 | API tests (auth, import, grading, review, deletion, runner, docs drift) | `api/tests` | In-memory SQLite, a stand-in `claude` binary, a fake Tinyauth identity, and a fake directory (`tests/support.py`: `login(client, email)` acts as that user) | ~8 s |
 | Sign-in tests (`test_identity.py`: cookie checks with Tinyauth, forged cookies/headers rejected, caching, instance routing by host; `test_password.py`: password changes, throttling, LDAP password-modify; `test_sso.py`: LDAP → cache sync, group-based roles, not-enrolled handling, directory listing, importing never-signed-in TAs, mock LDAP client, user export) | `api/tests` | Fake directory and `ldap3`'s in-memory mock server | ~1 s |
 | Web unit tests (table search, CSRF check, import button state) | `web/src/lib/*.test.ts` | Node's built-in test runner | <1 s |
-| Web type check and build | `web/` | `astro sync` (generates `astro:*` types), `tsc`, and `astro build` | ~10 s |
+| Web type check, lint and build | `web/` | `astro sync` (generates `astro:*` types), `tsc`, `astro check`, `eslint`, and `astro build` | ~30 s |
 | SQLite mode tests (`test_sqlite_mode.py`: migrations on a file, pragmas, racing claims) | `api/tests` | Temporary SQLite file | ~2 s |
-| Postgres-only tests (foreign keys, row locks, job claiming, migrations) | `api/tests_pg` | Real Postgres; skipped unless `PG_TEST_URL` is set | ~2 s |
+| Postgres-only tests (foreign keys, row locks, job claiming, migrations) | `api/tests_pg` | Real Postgres: `PG_TEST_URL` if set (CI), else a throwaway `postgres:16` started by testcontainers (Docker, or rootless podman's API socket: `systemctl --user start podman.socket`) | ~5 s |
+| API fuzzing (`test_schemathesis.py`: every JSON endpoint, generated inputs, no 5xx) | `api/tests` | Same fakes as the API tests; uploads, PDFs and `/grader/usage` are excluded | ~50 s |
 
 We don't have browser end-to-end tests in the repo yet (see [libraries.md](libraries.md#testing-and-quality)).
 
@@ -67,8 +70,9 @@ The pre-commit hook (`.githooks/pre-commit`) calls `scripts/precommit.sh`, which
 
 | Staged paths | Checks that run |
 |---|---|
-| `api/`, `docs/`, `scripts/export-openapi.py`, `requirements-dev.txt` | API tests, then verify `docs/openapi.json` is up to date |
-| `web/` | Web unit tests, then type check |
+| `api/`, `docs/`, `scripts/export-openapi.py`, `pyproject.toml`, `uv.lock`, `ruff.toml` | `ruff`, `mypy`, requirements.txt match `uv.lock`, API tests, then verify `docs/openapi.json` is up to date |
+| `web/` | Web unit tests, type check, `eslint`, `astro check`, `prettier --check` on the files listed in `format:check`, and `check:api` |
+| `docs/openapi.json` | `check:api` (the generated web types are current) |
 | `.github/workflows/` | `actionlint` |
 | Anything else (e.g. `README.md`) | None |
 
@@ -76,11 +80,62 @@ If a check fails, git blocks the commit. You can run everything at once with `./
 
 If you're configuring branch protection on GitHub for `main`, require these status checks: **API tests**, **Postgres tests and migrations**, **Web**, and **Compose and workflows**.
 
+### Web scripts
+
+Run from `web/` (`npm run <name>`):
+
+| Script | What it does |
+|---|---|
+| `test` | Unit tests (`src/lib/*.test.ts`, Node's runner) |
+| `lint` | `eslint .`: typescript-eslint recommended, `react-hooks` (rules-of-hooks is an error, exhaustive-deps a warning) and Astro rules (`eslint.config.js`) |
+| `check` | `astro check`: type-checks `.astro` files as well as `.ts`/`.tsx` (needs `astro sync` once, which `check` does itself) |
+| `gen:api` | Regenerates `src/lib/schema.d.ts` (the API's types) from `docs/openapi.json` with `openapi-typescript`. Run it after `scripts/export-openapi.py` changes the spec, and commit the result |
+| `check:api` | Fails if `schema.d.ts` differs from what `gen:api` would write |
+| `format:check` | Prettier (`.prettierrc.json`) on the files that were written with it, listed in `package.json`; existing files are not reformatted. Add a file to the list when you create or rewrite it |
+| `build` / `dev` | Astro build / dev server |
+
+`src/lib/api.ts` exports the typed `client` (openapi-fetch, paths from `schema.d.ts`; failures throw `ApiError`, use `unwrap(client.GET(...))` for the data) next to the older `api()` / `apiBlob()` helpers, which stay for multipart uploads and downloads. `src/lib/types.ts` re-exports the generated types and keeps a few hand-written ones where the schema is looser than the UI needs.
+
 ### Migrations, sample data, and a `.gitignore` gotcha
 
 - **Migration round-trip test:** The Postgres suite automatically checks whatever the newest Alembic migration is—it downgrades one step, upgrades back to `head`, and runs `alembic check`. Adding a new migration doesn't require touching the test.
-- **Sample data:** `samples/` contains a small generated exam (question paper, rubric, four handwritten-style answer sheets, CSVs for each import mode, and expected marks in its README). Regenerate it anytime with `.venv/bin/python scripts/make-sample-data.py`.
+- **Sample data:** `samples/` contains a small generated exam (question paper, rubric, four handwritten-style answer sheets, CSVs for each import mode, and expected marks in its README). Regenerate it anytime with `uv run --with pymupdf python scripts/make-sample-data.py` (PyMuPDF is deliberately not a project dependency).
 - **`.gitignore` gotcha:** Rules for runtime data are anchored (`/storage/`, `/api/storage/`). An unanchored `storage/` would accidentally ignore the `api/app/storage` Python package—which works locally if it's already tracked, but breaks CI on a fresh clone.
+
+## End-to-end tests
+
+Playwright specs in `web/e2e/` drive a **running stack** through the gateway, signing in with the real Tinyauth form. They are not part of `./run.sh dev test`, `npm test` or CI (CI can't bring the stack up); run them by hand after changing the UI, the review flow or the gateway.
+
+**Prerequisites**
+
+1. The stack is up (`./run.sh up`) and the browsing machine resolves `<PRIMARY_DOMAIN>` and `auth.<PRIMARY_DOMAIN>` (`/etc/hosts`, see [how-it-runs.md](how-it-runs.md#first-run-checklist)).
+2. `GRADER_PROVIDER=fake` in `.env` (then `./run.sh up` or `restart`): the fake grader marks every question at half marks in seconds, with no Claude calls. The grading specs (`import-review`, `conflict`, `export`, `ta`) ask `/api/grader/status` and **skip** themselves unless the provider is `fake`; set `E2E_GRADING=1` to run them against a real provider anyway (slow, costs tokens). Switch back to your real provider afterwards.
+3. Two LDAP users that can sign in: an admin and a TA. Open `https://lldap.<PRIMARY_DOMAIN>:<GATEWAY_PORT>` (user `admin`, password `LLDAP_ADMIN_PASSWORD` in `.env`), create the users, set their passwords, and add them to the groups `papergrader_admins` and `papergrader_tas`. The built-in `admin` user is already an app admin, so it can be the admin. The specs reuse these accounts and create their own exams (named `e2e ... <suffix>`) which they delete when they finish; a run that is killed halfway can leave one behind to delete by hand.
+4. Browsers for Playwright, once: `cd web && npx playwright install chromium` (add `--with-deps` on a fresh Linux box).
+
+**Environment**
+
+| Variable | Meaning |
+|---|---|
+| `E2E_BASE_URL` | The app's address as the browser uses it, e.g. `https://grader.lan.internal:5904` (required) |
+| `E2E_ADMIN_USER`, `E2E_ADMIN_PASSWORD` | An account in the admin group |
+| `E2E_TA_USER`, `E2E_TA_PASSWORD` | An account in the TA group |
+| `E2E_GRADING=1` | Run the grading specs even when the stack isn't using `GRADER_PROVIDER=fake` |
+
+HTTPS errors are ignored (the default certificates are self-signed).
+
+**Running**
+
+```bash
+cd web
+export E2E_BASE_URL=https://grader.lan.internal:5904 E2E_ADMIN_USER=admin E2E_ADMIN_PASSWORD=... E2E_TA_USER=ta1 E2E_TA_PASSWORD=...
+npm run e2e                      # everything (a `setup` project signs in first and saves e2e/.auth/*.json, git-ignored)
+npm run e2e -- auth.spec.ts      # one spec
+npm run e2e:ui                   # Playwright's UI mode
+npx playwright test --list       # list the specs without a stack or a browser (E2E_BASE_URL still has to be set)
+```
+
+Specs run one at a time. Traces are recorded on the first retry (`npm run e2e -- --retries=1`); open a failure with `npx playwright show-trace e2e/.results/<test>/trace.zip`, or the HTML report with `npx playwright show-report e2e/.report`. Signing in is done once per role; the `log out` test signs in again by itself, because logging out ends that session on the server.
 
 ## Continuous integration (CI)
 
@@ -90,7 +145,7 @@ If you're configuring branch protection on GitHub for `main`, require these stat
 |---|---|
 | **API tests** | Runs `pytest` on Python 3.12 and verifies `docs/openapi.json` matches the code |
 | **Postgres tests and migrations** | Spins up Postgres 16, runs `alembic upgrade head` on an empty database, `alembic check`, and `tests_pg` |
-| **Web** | Runs `npm ci`, unit tests, `astro sync`, type check, and build |
+| **Web** | Runs `npm ci`, unit tests, `astro sync`, type check, `eslint`, `astro check`, `check:api`, `format:check`, build, and `npm audit --omit=dev --audit-level=high` (advisory: it does not fail the job while the findings have no fix) |
 | **Compose and workflows** | Checks that `podman-compose config` parses (including one-shot profiles and published images), verifies every container is named `papergrader-<role>` with no podman volumes (data lives in `./data`), confirms the stack exposes **exactly one** host port, syntax-checks `run.sh` and `scripts/*.sh`, and runs `actionlint` |
 | **Image builds** (PRs only) | Builds the `api`, `web`, `claude`, and `gateway` Dockerfiles without pushing, catching broken Dockerfiles before merge |
 
@@ -100,7 +155,7 @@ If you're configuring branch protection on GitHub for `main`, require these stat
 
 ### What CI doesn't cover
 
-CI doesn't run the full gateway stack (Caddy/Coraza rules, Tinyauth, LLDAP, and self-signed TLS together). Whenever you change `gateway/Caddyfile`, `docker-compose.yml`, or `run.sh`, bring the stack up with `./run.sh up` and walk through the [first-run checklist](how-it-runs.md#first-run-checklist). The sign-in flow is also diagrammed in [workflows.md](workflows.md#9-signing-in-with-the-gateway-sso).
+CI doesn't run the full gateway stack (Caddy/Coraza rules, Tinyauth, LLDAP, and self-signed TLS together); the [end-to-end tests](#end-to-end-tests) do, but only by hand. Whenever you change `gateway/Caddyfile`, `docker-compose.yml`, or `run.sh`, bring the stack up with `./run.sh up` and walk through the [first-run checklist](how-it-runs.md#first-run-checklist). The sign-in flow is also diagrammed in [workflows.md](workflows.md#9-signing-in-with-the-gateway-sso).
 
 ### Compose profiles
 

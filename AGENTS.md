@@ -10,9 +10,9 @@ and `docs/how-it-runs.md` before anything structural).
 api/app/main.py            FastAPI app; routers in api/app/routes/ (auth, exams, imports, submissions, grading, review, overview)
 api/app/auth/              identity.py (asks Tinyauth who the cookie is), directory.py (LDAP: roles, uid lookup, password change), sso.py (users-table cache)
 api/app/models/            SQLAlchemy models (one file). Migrations: api/alembic/versions/ (numbered 0001...)
-api/app/jobs/              queue.py (claim/grade/regrade/split jobs), worker.py (the worker process; same image as the api)
+api/app/jobs/              queue.py (claim/process/recover rows), tasks.py + dispatch.py + procrastinate_app.py (Procrastinate: defer in the route's transaction, tasks claim rows, reconcile), worker.py (the worker process; polls on SQLite)
 api/app/grader/            claude_cli.py (THE grading prompt + JSON rules), base.py (result schema), anthropic_api.py, fake.py (tests)
-api/app/pdf/               PyMuPDF helpers: render pages, split, annotate, cover page, contact sheets
+api/app/pdf/               pypdfium2 + reportlab + Pillow helpers (bundled DejaVu fonts): render pages, split, annotate, cover page, contact sheets
 api/app/permissions.py     role -> permission map; routes use require_permission(...)
 api/tests/                 pytest; support.py has the fakes (FakeDirectory, fake Tinyauth identity, `login()`); tests_pg/ = Postgres-only
 web/src/pages/             Astro pages (thin); web/src/components/ React islands (Review.tsx, PdfViewer.tsx, ExamSubmissions.tsx, Account.tsx ...)
@@ -30,7 +30,7 @@ Request path: browser -> Caddy (WAF) -> Tinyauth login (LDAP or Google) -> Astro
 
 ## Commands (what to actually run)
 
-- Python tools live in the repo-local `.venv` (create: `./run.sh dev setup`). API tests: `cd api && /abs/path/to/.venv/bin/python -m pytest [file] [-k name]` (use the absolute path).
+- Python tools live in the repo-local `.venv` (create: `./run.sh dev setup`; needs `uv`; deps are in `pyproject.toml`/`uv.lock`; after changing them run `./scripts/export-requirements.sh` to regenerate the hashed `requirements.txt` files the images use). Lint/types: `.venv/bin/ruff check api scripts`, `cd api && ../.venv/bin/python -m mypy`. API tests: `cd api && /abs/path/to/.venv/bin/python -m pytest [file] [-k name]` (use the absolute path).
 - Web: `cd web && npx tsc --noEmit -p . && npm test` (node's built-in runner, `src/lib/*.test.ts`); `npm run build` to check the Astro build.
 - OpenAPI: `.venv/bin/python scripts/export-openapi.py` regenerates `docs/openapi.json` (`--check` verifies). Whole commit gate: `./run.sh dev test` (= `scripts/precommit.sh --all`).
 - Anything touching podman (`./run.sh up|status|logs|compose ...`) must run outside a sandbox. `./run.sh logs <svc>` follows; one-shot: `./run.sh compose logs --tail 80 <service>`.
@@ -51,6 +51,7 @@ Request path: browser -> Caddy (WAF) -> Tinyauth login (LDAP or Google) -> Astro
 - **Gateway changes** (Caddyfile, WAF exclusions) ship in the gateway image: they need a release (or `./run.sh caddy FILE` on a live server). New JSON fields with free text/passwords often need a CRS exclusion.
 - **Data is host folders, not volumes:** `./data/db` (Postgres), `./data/storage`, `./data/caddy` (bind mounts; no top-level `volumes:` in compose). Rootless podman: those belong to container uids, so use `podman unshare` to look inside; `run.sh` (`ensure_data_dirs`) sets owners. `./run.sh backup` = `pg_dumpall` + a tar of `data/storage` (`--db-only`/`--files-only`), `./run.sh restore DIR` puts it back; `./run.sh migrate-volumes` moves old podman volumes in (manual). Claude auth is `.env` only (`CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY`); `claude-login`/`claude-logout` are gone.
 - **Generated, git-ignored:** `docker-compose.domains.yml`, `gateway/sites/domains.caddy`, `gateway/tls/*`, `.env` (never overwritten by `run.sh`), `data/`, `backups/`. Image tags are version-locked in release bundles.
+- **Generated, committed (never hand-edit):** `api/requirements.txt` + `claude/requirements.txt` (from `uv.lock` via `scripts/export-requirements.sh`), `web/src/lib/schema.d.ts` (`npm run gen:api`), `docs/openapi.json`. A Procrastinate version bump needs a new Alembic revision applying its schema migration (a test fails until then).
 - **Tinyauth** is pinned (`TINYAUTH_VERSION`, default v5.2.0). Known bug fixed upstream after 5.2.0: a failed LDAP login left its shared connection unauthenticated (issue #1161); the `nightly` image has it. The nightly also added a CSRF guard (403 without its CSRF cookie + `x-csrf-token`, except `/api/context/app` and `/api/auth/*`): every API-to-Tinyauth call must go through `auth/identity.py`, which retries with them (`_csrf_headers`); a new call there needs the same.
 - Git: do not commit or push unless asked. Keep changes minimal and match the surrounding style; tests for new behaviour go next to the existing ones.
 

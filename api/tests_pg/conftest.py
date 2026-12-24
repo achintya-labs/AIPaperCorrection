@@ -1,20 +1,45 @@
 """Tests that need a REAL Postgres: SQLite doesn't enforce foreign keys and ignores FOR UPDATE / SKIP LOCKED.
 
-Skipped unless PG_TEST_URL is set (CI sets it; see .github/workflows/ci.yml). Locally:
+PG_TEST_URL set (CI does, with a service container): that database is used. Otherwise a throwaway postgres:16 is started
+with testcontainers (Docker, or rootless podman through its API socket: `systemctl --user start podman.socket`) and
+removed at the end. Without either runtime the tests are skipped.
 
-    podman run -d --rm --name pgtest -e POSTGRES_PASSWORD=x -e POSTGRES_DB=t -p 55432:5432 --tmpfs /var/lib/postgresql/data postgres:16
-    PG_TEST_URL=postgresql+psycopg://postgres:x@127.0.0.1:55432/t python -m pytest tests_pg
+    cd api && ../.venv/bin/python -m pytest tests_pg        (or ./run.sh dev test-pg)
 
-The database is wiped between tests, so point it at a throwaway database.
+The database is wiped between tests, so never point PG_TEST_URL at a database you care about.
 """
 
+import atexit
 import os
-
 import tempfile
+from pathlib import Path
 
 import pytest
 
-URL = os.environ.get("PG_TEST_URL")
+
+def _podman_socket():
+    """Rootless podman's Docker-compatible socket, so testcontainers works without Docker."""
+    sock = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "podman" / "podman.sock"
+    if "DOCKER_HOST" not in os.environ and sock.exists():
+        os.environ["DOCKER_HOST"] = f"unix://{sock}"
+    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")  # the reaper needs a privileged socket mount; we stop it ourselves
+
+
+def _start_container():
+    _podman_socket()
+    try:
+        from testcontainers.postgres import PostgresContainer
+
+        container = PostgresContainer("postgres:16", driver="psycopg", dbname="grader_test")
+        container.start()
+    except Exception as e:  # no container runtime reachable (or no image): skip rather than fail
+        print(f"tests_pg: no Postgres available ({type(e).__name__}: {e}); set PG_TEST_URL or start podman.socket")
+        return None
+    atexit.register(container.stop)
+    return container.get_connection_url()
+
+
+URL = os.environ.get("PG_TEST_URL") or _start_container()
 if not URL:
     collect_ignore_glob = ["test_*.py"]
 else:

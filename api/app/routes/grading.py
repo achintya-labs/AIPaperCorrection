@@ -6,8 +6,17 @@ from sqlalchemy.orm import Session
 from app.auth import require_admin, require_permission
 from app.db import get_db
 from app.grader import GraderError, get_provider
+from app.jobs.dispatch import enqueue_grading, enqueue_regrades
+from app.models import (
+    Exam,
+    Grade,
+    GradeStatus,
+    Question,
+    Rubric,
+    Submission,
+    SubmissionStatus,
+)
 from app.permissions import Permission
-from app.models import Exam, Grade, GradeStatus, Question, Rubric, Submission, SubmissionStatus
 
 router = APIRouter(tags=["grading"])
 
@@ -53,9 +62,12 @@ def queue_exam(exam_id: int, db: Session = Depends(get_db)):
             Submission.status.in_([SubmissionStatus.uploaded, SubmissionStatus.failed]),
         )
         .values(status=SubmissionStatus.queued, error=None)
+        .returning(Submission.id)
     )
+    ids = list(result.scalars())
+    enqueue_grading(db, ids)
     db.commit()
-    return QueueResult(queued=result.rowcount)
+    return QueueResult(queued=len(ids))
 
 
 @router.post("/submissions/bulk/grade", response_model=BulkGradeResult, dependencies=[papers_tab])
@@ -72,7 +84,7 @@ def grade_selected(body: BulkGradeIn, db: Session = Depends(get_db)):
             select(Grade.submission_id).where(Grade.submission_id.in_(ids), Grade.status != GradeStatus.pending)
         )
     )
-    queued = 0
+    queued: list[int] = []
     for sub in subs:
         if sub.status in (SubmissionStatus.queued, SubmissionStatus.grading):
             continue
@@ -81,9 +93,10 @@ def grade_selected(body: BulkGradeIn, db: Session = Depends(get_db)):
         sub.rubric_id = None  # latest rubric at the time the job runs
         sub.status = SubmissionStatus.queued
         sub.error = None
-        queued += 1
+        queued.append(sub.id)
+    enqueue_grading(db, queued)
     db.commit()
-    return BulkGradeResult(queued=queued, skipped=len(subs) - queued)
+    return BulkGradeResult(queued=len(queued), skipped=len(subs) - len(queued))
 
 
 @router.post("/submissions/{submission_id}/regrade", response_model=QueueResult, dependencies=[papers_tab])
@@ -112,6 +125,7 @@ def regrade(submission_id: int, body: RegradeIn, db: Session = Depends(get_db)):
     sub.rubric_id = rubric_id
     sub.status = SubmissionStatus.queued
     sub.error = None
+    enqueue_grading(db, [sub.id])
     db.commit()
     return QueueResult(queued=1)
 
@@ -135,6 +149,8 @@ def regrade_question(grade_id: int, body: QuestionRegradeIn, db: Session = Depen
     if not grade:
         raise HTTPException(404, "Grade not found")
     sub = db.get(Submission, grade.submission_id)
+    if sub is None:
+        raise HTTPException(404, "Paper not found")
     if sub.status not in (SubmissionStatus.ready_for_review, SubmissionStatus.reviewed):
         raise HTTPException(409, f"The paper is {sub.status.value}: evaluate it fully first")
     if grade.regrade_status in ("queued", "processing"):
@@ -150,6 +166,7 @@ def regrade_question(grade_id: int, body: QuestionRegradeIn, db: Session = Depen
     grade.regrade_status = "queued"
     grade.regrade_rubric_id = rubric.id
     grade.regrade_error = None
+    enqueue_regrades(db, [grade.submission_id])
     db.commit()
     return QuestionRegradeOut(queued=1, rubric_version=rubric.version)
 
@@ -209,6 +226,7 @@ def regrade_questions_selected(body: BulkQuestionRegradeIn, db: Session = Depend
         g.regrade_status, g.regrade_rubric_id, g.regrade_error = "queued", rubric.id, None
         queued += 1
         touched.add(g.submission_id)
+    enqueue_regrades(db, touched)
     db.commit()
     return BulkQuestionRegradeOut(
         queued=queued, skipped=skipped, papers=len(touched), rubric_version=next(iter(rubrics.values())).version if len({r.id for r in rubrics.values()}) == 1 else None
@@ -238,9 +256,9 @@ def grader_usage():
     try:
         return get_provider().usage()
     except GraderError as e:
-        raise HTTPException(502, str(e))
+        raise HTTPException(502, str(e)) from e
     except ValueError as e:  # misconfiguration, as for /grader/status
-        raise HTTPException(502, str(e))
+        raise HTTPException(502, str(e)) from e
 
 
 @router.get("/grader/status", dependencies=[Depends(require_admin)])

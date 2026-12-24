@@ -182,6 +182,7 @@
       "Body_auto_split_import_exams__exam_id__imports_auto_split_post": {
         "properties": {
           "file": {
+            "contentMediaType": "application/octet-stream",
             "format": "binary",
             "title": "File",
             "type": "string"
@@ -189,6 +190,7 @@
           "roll_numbers_csv": {
             "anyOf": [
               {
+                "contentMediaType": "application/octet-stream",
                 "format": "binary",
                 "type": "string"
               },
@@ -239,6 +241,7 @@
             "type": "boolean"
           },
           "worksheet": {
+            "contentMediaType": "application/octet-stream",
             "format": "binary",
             "title": "Worksheet",
             "type": "string"
@@ -278,7 +281,7 @@
             "title": "Overwrite",
             "type": "boolean"
           },
-          "plan_id": {
+          "plan": {
             "anyOf": [
               {
                 "type": "string"
@@ -287,7 +290,7 @@
                 "type": "null"
               }
             ],
-            "title": "Plan Id"
+            "title": "Plan"
           },
           "scale": {
             "default": false,
@@ -295,6 +298,7 @@
             "type": "boolean"
           },
           "worksheet": {
+            "contentMediaType": "application/octet-stream",
             "format": "binary",
             "title": "Worksheet",
             "type": "string"
@@ -340,6 +344,7 @@
             "type": "boolean"
           },
           "worksheet": {
+            "contentMediaType": "application/octet-stream",
             "format": "binary",
             "title": "Worksheet",
             "type": "string"
@@ -370,6 +375,7 @@
           },
           "files": {
             "items": {
+              "contentMediaType": "application/octet-stream",
               "format": "binary",
               "type": "string"
             },
@@ -379,6 +385,7 @@
           "mapping_csv": {
             "anyOf": [
               {
+                "contentMediaType": "application/octet-stream",
                 "format": "binary",
                 "type": "string"
               },
@@ -435,6 +442,7 @@
             "type": "boolean"
           },
           "worksheet": {
+            "contentMediaType": "application/octet-stream",
             "format": "binary",
             "title": "Worksheet",
             "type": "string"
@@ -2349,6 +2357,13 @@
       },
       "ValidationError": {
         "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
           "loc": {
             "items": {
               "anyOf": [
@@ -4106,6 +4121,23 @@
           }
         },
         "summary": "Health"
+      }
+    },
+    "/ready": {
+      "get": {
+        "description": "Readiness: the database answers. /health only says the process is up.",
+        "operationId": "ready_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Ready"
       }
     },
     "/students": {

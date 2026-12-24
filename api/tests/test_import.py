@@ -1,19 +1,12 @@
-import fitz
 import pytest
 
 from app import pdf
 from app.main import app
 from app.models import Role, Submission, SubmissionStatus, User
 from app.storage import LocalStorage, get_storage
+from tests.pdfkit import make_pdf
 from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 from tests.test_exams_scoping import RUBRIC, make_exam
-
-
-def make_pdf(pages: int = 2) -> bytes:
-    doc = fitz.open()
-    for i in range(pages):
-        doc.new_page().insert_text((72, 72), f"page {i}")
-    return doc.tobytes()
 
 
 @pytest.fixture()

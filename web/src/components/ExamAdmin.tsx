@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errMsg } from "../lib/api";
+import { client, unwrap, errMsg } from "../lib/api";
 import { deleteExamFlow } from "../lib/actions";
 import { confirmBox } from "../lib/dialog";
 import type { Exam } from "../lib/types";
@@ -36,7 +36,7 @@ export default function ExamAdmin({ id, permissions = [], userId }: { id: number
 
   useEffect(() => {
     let alive = true;
-    api<Exam[]>("/exams")
+    unwrap(client.GET("/exams"))
       .then((list) => {
         if (!alive) return;
         const e = list.find((x) => x.id === id);
@@ -51,7 +51,7 @@ export default function ExamAdmin({ id, permissions = [], userId }: { id: number
     if (!exam) return;
     setError(""); setSaved(false);
     try {
-      setExam(await api<Exam>(`/exams/${id}`, { method: "PATCH", json: { name: exam.name, model_override: model.trim() || null } }));
+      setExam(await unwrap(client.PATCH("/exams/{exam_id}", { params: { path: { exam_id: id } }, body: { name: exam.name, model_override: model.trim() || null } })));
       setSaved(true);
     } catch (e) { setError(errMsg(e)); }
   }
@@ -65,7 +65,7 @@ export default function ExamAdmin({ id, permissions = [], userId }: { id: number
     }))) return;
     setError(""); setLockBusy(true);
     try {
-      setExam(await api<Exam>(`/exams/${id}`, { method: "PATCH", json: { name: exam.name, model_override: exam.model_override, ta_locked: locked } }));
+      setExam(await unwrap(client.PATCH("/exams/{exam_id}", { params: { path: { exam_id: id } }, body: { name: exam.name, model_override: exam.model_override, ta_locked: locked } })));
     } catch (e) { setError(errMsg(e)); } finally { setLockBusy(false); }
   }
 
@@ -76,7 +76,7 @@ export default function ExamAdmin({ id, permissions = [], userId }: { id: number
     setError(""); setNameSaved(false);
     try {
       // PATCH replaces both fields, so send the model override as it is saved, not the unsaved draft.
-      const updated = await api<Exam>(`/exams/${id}`, { method: "PATCH", json: { name: next, model_override: exam.model_override } });
+      const updated = await unwrap(client.PATCH("/exams/{exam_id}", { params: { path: { exam_id: id } }, body: { name: next, model_override: exam.model_override } }));
       setExam(updated); setName(updated.name); setNameSaved(true);
     } catch (e) { setError(errMsg(e)); }
   }

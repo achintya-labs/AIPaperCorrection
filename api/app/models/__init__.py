@@ -5,18 +5,18 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Column,
-    Table,
     DateTime,
     Enum,
     Float,
     ForeignKey,
     Integer,
     String,
+    Table,
     Text,
     UniqueConstraint,
-    false as sa_false,
     func,
 )
+from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base

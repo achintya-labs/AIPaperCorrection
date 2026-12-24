@@ -3,11 +3,32 @@
 # Every container has a descriptive name (papergrader-<role>); the service names below are what the containers call each other.
 name: ${PROJECT_NAME:-papergrader}
 
-# Settings shared by api and worker. Listed explicitly (no env_file) so that Claude credentials in
+# Settings shared by api and worker (x-base-env). Listed explicitly (no env_file) so that Claude credentials in
 # .env reach only the `claude` container.
-x-app-env: &app-env
+x-base-env: &base-env
   DATABASE_URL: postgresql+psycopg://grader:${DB_PASSWORD:-grader}@db:5432/grader
   STORAGE_DIR: /data/storage
+  STORAGE_URL: ${STORAGE_URL:-}  # empty = the STORAGE_DIR folder; else an fsspec URL (file:///..., s3://bucket/prefix)
+  LOG_FORMAT: ${LOG_FORMAT:-text}
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
+  RENDER_DPI: ${RENDER_DPI:-150}
+  IMAGE_PREPROCESS: ${IMAGE_PREPROCESS:-false}
+  IMAGE_MAX_EDGE: ${IMAGE_MAX_EDGE:-2000}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}  # traces of api and worker; off while empty
+  GRADER_PROVIDER: ${GRADER_PROVIDER:-claude_runner}
+  CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5-5}
+  CLAUDE_SPLIT_MODEL: ${CLAUDE_SPLIT_MODEL:-}
+  SPLIT_TOP_FRACTION: ${SPLIT_TOP_FRACTION:-0.4}
+  GRADER_TIMEOUT_SECONDS: ${GRADER_TIMEOUT_SECONDS:-600}
+  GRADER_MAX_ATTEMPTS: ${GRADER_MAX_ATTEMPTS:-2}
+  EXPERIMENTAL_OPTIMISATION: ${EXPERIMENTAL_OPTIMISATION:-true}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+  JOB_POLL_SECONDS: ${JOB_POLL_SECONDS:-2.0}
+  CLAUDE_RUNNER_URL: http://claude:9000
+  CLAUDE_RUNNER_TOKEN: ${CLAUDE_RUNNER_TOKEN:?set CLAUDE_RUNNER_TOKEN in .env (e.g. openssl rand -hex 32)}
+
+# Only the api: sign-in and the LDAP directory. The worker imports nothing from app.auth, so it never gets the LDAP bind password.
+x-api-env: &api-env
   # Who is signed in: the API asks Tinyauth, with the visitor's own session cookie (app/auth/identity.py). Each separate additional domain has
   # its own Tinyauth: run.sh derives the "host=url,..." map from ADDITIONAL_DOMAINS on every run (DERIVED_* values are never in .env).
   TINYAUTH_URL: http://tinyauth:3000
@@ -23,15 +44,6 @@ x-app-env: &app-env
   LDAP_TA_GROUP: ${LDAP_TA_GROUP:-papergrader_tas}
   # People change their own LDAP password on the Account page (the API binds as them and sends the password-modify request). false turns it off.
   PASSWORD_CHANGE_ENABLED: ${PASSWORD_CHANGE_ENABLED:-true}
-  GRADER_PROVIDER: ${GRADER_PROVIDER:-claude_runner}
-  CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5-5}
-  CLAUDE_SPLIT_MODEL: ${CLAUDE_SPLIT_MODEL:-}
-  SPLIT_TOP_FRACTION: ${SPLIT_TOP_FRACTION:-0.4}
-  GRADER_TIMEOUT_SECONDS: ${GRADER_TIMEOUT_SECONDS:-600}
-  EXPERIMENTAL_OPTIMISATION: ${EXPERIMENTAL_OPTIMISATION:-true}
-  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
-  CLAUDE_RUNNER_URL: http://claude:9000
-  CLAUDE_RUNNER_TOKEN: ${CLAUDE_RUNNER_TOKEN:?set CLAUDE_RUNNER_TOKEN in .env (e.g. openssl rand -hex 32)}
 
 services:
   db:
@@ -57,7 +69,8 @@ services:
     container_name: ${PROJECT_NAME:-papergrader}-api
     build: ./api
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/api:${PAPERGRADER_TAG:-local}
-    environment: *app-env
+    environment:
+      <<: [*base-env, *api-env]
     volumes:
       - ./data/storage:/data/storage:z  # uploaded PDFs and page images (host folder ./data/storage)
     depends_on:
@@ -89,7 +102,7 @@ services:
     container_name: ${PROJECT_NAME:-papergrader}-worker
     build: ./api
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/api:${PAPERGRADER_TAG:-local}  # same image as api, different command
-    environment: *app-env
+    environment: *base-env
     volumes:
       - ./data/storage:/data/storage:z  # uploaded PDFs and page images (host folder ./data/storage)
     depends_on:

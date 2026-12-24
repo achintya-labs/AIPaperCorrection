@@ -7,7 +7,16 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from enum import Enum
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+)
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -137,7 +146,7 @@ def build_plan(
     try:
         ws = moodle.parse(data)
     except moodle.WorksheetError as e:
-        raise HTTPException(422, str(e))
+        raise HTTPException(422, str(e)) from e
 
     subs = db.scalars(
         select(Submission)

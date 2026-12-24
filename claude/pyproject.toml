@@ -1,0 +1,17 @@
+# The claude runner image (api/app/claude_runner.py): a subset of the API's dependencies.
+[project]
+name = "paper-grader-claude"
+version = "0"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "fastapi==0.168.*",
+    "uvicorn[standard]==0.58.*",
+    "python-multipart>=0.0.20",
+    "pydantic-settings==2.16.*",
+    "httpx==0.28.*",
+    "tenacity==9.*",  # app.grader.claude_cli retries the runner call; the runner imports that module
+]
+
+[tool.uv]
+package = false

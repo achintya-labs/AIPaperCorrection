@@ -5,18 +5,32 @@ import zipfile
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app import pdf
 from app.auth import current_user, require_permission
-from app.permissions import Permission
-from app.db import get_db
+from app.db import get_db, rowcount
 from app.grader.base import score_floor
-from app.models import Exam, Grade, GradeStatus, Page, Question, Role, Submission, SubmissionStatus, User
+from app.models import (
+    Exam,
+    Grade,
+    GradeStatus,
+    Page,
+    Question,
+    Role,
+    Submission,
+    SubmissionStatus,
+    User,
+)
+from app.permissions import Permission
 from app.routes.exams import latest_rubric, visible_exams
-from app.routes.submissions import SubmissionOut, get_visible_submission, visible_submissions
+from app.routes.submissions import (
+    SubmissionOut,
+    get_visible_submission,
+    visible_submissions,
+)
 from app.storage import Storage, get_storage
 
 router = APIRouter(tags=["review"])
@@ -121,7 +135,7 @@ def submission_detail(
         .options(selectinload(Grade.question).selectinload(Question.rubric), selectinload(Grade.regrade_rubric))
     ).all()
     # Rubric order (a re-evaluated question may be on another version; positions still read naturally).
-    grades.sort(key=lambda g: (g.question.position, g.question_id))
+    grades = sorted(grades, key=lambda g: (g.question.position, g.question_id))
     pages = db.scalars(select(Page).where(Page.submission_id == sub.id).order_by(Page.index)).all()
     base = SubmissionOut.model_validate(sub).model_dump()
     base["rubric_versions"] = sorted({g.question.rubric.version for g in grades})
@@ -201,11 +215,11 @@ def update_grade(
         )
         .execution_options(synchronize_session=False)
     )
-    if result.rowcount:
+    if rowcount(result):
         sync_status(db, sub.id)
     db.commit()
     db.refresh(grade)
-    if result.rowcount == 0:
+    if rowcount(result) == 0:
         raise HTTPException(
             409,
             detail={
@@ -248,11 +262,11 @@ def unapprove_grade(
         )
         .execution_options(synchronize_session=False)
     )
-    if result.rowcount:
+    if rowcount(result):
         sync_status(db, sub.id)
     db.commit()
     db.refresh(grade)
-    if result.rowcount == 0:
+    if rowcount(result) == 0:
         raise HTTPException(
             409,
             detail={
@@ -323,13 +337,13 @@ def export_grades(exam_id: int, db: Session = Depends(get_db)):
         .order_by(Submission.id)
     ).all()
     grades_by_sub: dict[int, dict[str, Grade]] = {}
-    for g in db.scalars(
+    for row in db.scalars(
         select(Grade)
         .join(Submission, Grade.submission_id == Submission.id)
         .where(Submission.exam_id == exam_id)
         .options(selectinload(Grade.question))
     ):
-        grades_by_sub.setdefault(g.submission_id, {})[g.question.number] = g
+        grades_by_sub.setdefault(row.submission_id, {})[row.question.number] = row
 
     out = io.StringIO()
     w = csv.writer(out, delimiter="\t", lineterminator="\n")
@@ -544,7 +558,7 @@ def export_exam_pdfs(
         try:
             wanted = {int(x) for x in ids.split(",") if x.strip()}
         except ValueError:
-            raise HTTPException(422, "ids must be comma-separated numbers")
+            raise HTTPException(422, "ids must be comma-separated numbers") from None
         q = q.where(Submission.id.in_(wanted))
     subs = db.scalars(
         q.options(

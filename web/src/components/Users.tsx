@@ -1,22 +1,21 @@
-import { useEffect, useState } from "react";
-import { api, errMsg } from "../lib/api";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { client, unwrap, errMsg } from "../lib/api";
 import type { UserAdmin } from "../lib/types";
 import { Alert } from "./ui";
 import { matchesQuery } from "../lib/search";
 import SearchBox, { NoMatches } from "./SearchBox";
+import { withQuery } from "./QueryProvider";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export default function Users({ ldapAdminUrl = "" }: { ldapAdminUrl?: string }) {
-  const [users, setUsers] = useState<UserAdmin[] | null>(null);
-  const [error, setError] = useState("");
-  const [q, setQ] = useState("");
+export default withQuery(Users);
 
-  useEffect(() => {
-    let alive = true;
-    api<UserAdmin[]>("/auth/users").then((u) => { if (alive) setUsers(u); }).catch((e) => { if (alive) setError(errMsg(e)); });
-    return () => { alive = false; };
-  }, []);
+function Users({ ldapAdminUrl = "" }: { ldapAdminUrl?: string }) {
+  const usersQ = useQuery({ queryKey: ["auth", "users"], queryFn: () => unwrap(client.GET("/auth/users")) });
+  const users: UserAdmin[] | null = usersQ.data ?? null;
+  const error = usersQ.error ? errMsg(usersQ.error) : "";
+  const [q, setQ] = useState("");
 
   return <Directory users={users} error={error} ldapAdminUrl={ldapAdminUrl} q={q} setQ={setQ} />;
 }
