@@ -22,6 +22,6 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pip-audit>=2.7",
-    "testcontainers[postgres]>=4.8",  # throwaway Postgres for api/tests_pg
+    "testcontainers[postgres]>=4.15.0",  # throwaway Postgres for api/tests_pg
     "schemathesis>=4,<5",  # fuzzes the OpenAPI schema (api/tests/test_schemathesis.py)
 ]
