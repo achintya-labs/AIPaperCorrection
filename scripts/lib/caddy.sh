@@ -4,7 +4,7 @@
 
 # MANUAL: put a new Caddyfile into the RUNNING gateway container and reload Caddy (no downtime, no rebuild). This is for a server that
 # only has the release bundle (the Caddyfile is baked into the image there). The file is validated inside the container first, so it sees
-# the container's real DOMAIN, LLDAP_ADMIN_USERS and certificates; a failed reload restores the previous file. The change lives in the
+# the container's real DOMAIN (PRIMARY_DOMAIN from .env), LLDAP_ADMIN_USERS and certificates; a failed reload restores the previous file. The change lives in the
 # container only: up / pullup recreate it from the image. To keep it, change gateway/Caddyfile in the repo and release.
 caddy_update() {
   conf=/etc/caddy/Caddyfile

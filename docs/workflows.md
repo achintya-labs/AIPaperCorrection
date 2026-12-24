@@ -1,7 +1,8 @@
 # Workflows and flowcharts
 
-Diagrams are [Mermaid](https://mermaid.js.org/); they render on GitHub, GitLab and in VS Code.
-Source files are named next to each diagram so you can check them against the code.
+This guide walks through how Paper Grader works under the hood—from the moment an admin sets up an exam to how grades are exported, how logins are checked, and what happens if a container restarts mid-job.
+
+All diagrams use [Mermaid](https://mermaid.js.org/), so they render natively on GitHub, GitLab, and in VS Code. Each section names the source files behind the flow so you can cross-check the diagram against the code whenever you need exact details.
 
 1. [End-to-end lifecycle](#1-end-to-end-lifecycle)
 2. [Submission states](#2-submission-states)
@@ -19,7 +20,7 @@ Source files are named next to each diagram so you can check them against the co
 
 ## 1. End-to-end lifecycle
 
-Who does what, from an empty system to an exported gradebook.
+This high-level map shows who does what from a fresh install to a finished gradebook. In short: admins set up the exam and rubric, import scanned answer sheets, and kick off grading; the worker asks Claude for a first-pass grade on every question; TAs verify each answer against the scanned page image; and admins export the final results.
 
 ```mermaid
 flowchart TD
@@ -65,19 +66,17 @@ flowchart TD
     D8 --> F1["Admin: export CSV"]
 ```
 
-Notes:
-- Imported papers always stay `uploaded`; grading is started by an admin on the exam's Papers tab: *Grade* on one
-  paper, *Grade selected* on a ticked set (`POST /submissions/bulk/grade`), or *Grade all* (`POST /exams/{id}/queue`).
-  A rubric must exist first. Selected papers can also be assigned to TAs in one step (`PUT /submissions/bulk/assignment`): add, set or remove TAs, or `round_robin`, which deals the
-  papers out in turn (by id) across the chosen TAs on top of whoever is already assigned.
-- An admin can regrade any finished paper later (see [state diagram](#2-submission-states)).
+**What to know before you run it:**
+- **Grading starts explicitly, not just by importing.** Imported papers always stay in `uploaded` until an admin queues them from the exam's Papers tab—either *Grade* on a single paper, *Grade selected* on a ticked set (`POST /submissions/bulk/grade`), or *Grade all* (`POST /exams/{id}/queue`). A rubric must exist before any paper can be queued.
+- **TAs review the riskiest papers first.** Their queue is ordered least-confident first so uncertain AI judgments get human attention early.
+- **Bulk TA assignment works alongside grading.** On the Papers tab, an admin can assign selected papers in one step via `PUT /submissions/bulk/assignment`—adding, setting, or removing TAs, or using `round_robin`, which deals the selected papers out in turn (by id) across the chosen TAs on top of whoever is already assigned.
+- **Regrading is always available later.** If a rubric changes or an error is fixed, an admin can send any finished or failed paper back into the queue (see [Submission states](#2-submission-states)).
 
 ---
 
 ## 2. Submission states
 
-`Submission.status` (`api/app/models/__init__.py`). A submission in `queued` *is* a pending job; there is
-no separate queue table.
+Every paper moves through a small set of statuses stored in `Submission.status` (`api/app/models/__init__.py`). By design, there is no separate job-queue table: **a submission in `queued` *is* a pending job**, which keeps the state of a paper and the state of its grading work from ever drifting out of sync.
 
 ```mermaid
 stateDiagram-v2
@@ -97,7 +96,7 @@ stateDiagram-v2
     reviewed --> queued: regrade
 ```
 
-Rules behind the arrows:
+Here is what triggers each transition and what guards it:
 
 | Transition | Where | Condition |
 |---|---|---|
@@ -110,16 +109,21 @@ Rules behind the arrows:
 | → `reviewed` | `routes/review.py: complete_review` | at least one grade and none `pending`, otherwise 409 |
 | regrade | `routes/grading.py: regrade` | 409 if `queued`/`grading`; 409 if any grade is `reviewed`/`overridden` unless `force=true` |
 
-A **grade** has its own small lifecycle: `pending` (Claude's suggestion, unchecked) → `reviewed` (TA saved
-values identical to Claude's) or `overridden` (TA changed score or feedback). TAs can edit grades only while
-the submission is `ready_for_review` or `reviewed`.
+**Grades have their own mini-lifecycle.** Inside a submission, each question's grade starts as `pending` (Claude's suggestion, not yet checked by a human). When a TA saves it, it becomes:
+- `reviewed` if the TA kept values identical to Claude's, or
+- `overridden` if the TA changed the score or feedback.
+
+TAs can only edit grades while the parent submission is `ready_for_review` or `reviewed`. Once no grade is `pending`, completing the review marks the paper `reviewed`.
 
 ---
 
 ## 3. Import decision flow
 
-`POST /exams/{exam_id}/imports` (`api/app/routes/imports.py`). Always preview with `dry_run=true` first;
-the same request with `dry_run=false` commits.
+Importing is a two-step safety net handled by `POST /exams/{exam_id}/imports` (`api/app/routes/imports.py`): you always **preview** with `dry_run=true` first so you can spot bad page ranges, duplicate student IDs, or unknown TA emails before anything touches disk or the database. Sending the exact same request with `dry_run=false` commits the batch.
+
+The endpoint supports two upload layouts:
+- **Combined PDF** (when any CSV row includes `first_page`/`last_page`): you upload exactly one PDF, and the server slices it into one submission per CSV row.
+- **One PDF per student** (no page ranges in the CSV): each file's name without `.pdf` becomes the `student_id`.
 
 ```mermaid
 flowchart TD
@@ -166,17 +170,19 @@ flowchart TD
     U --> R2
 ```
 
-Details worth knowing:
-- Item-level problems never fail the whole batch; only request-level problems (bad CSV, bad ranges) return 422.
-- Stored file names are server-generated (`submissions/{exam}/{uuid}.pdf`); uploaded names are never used as paths.
-- If saving fails part-way, the database transaction is rolled back and already-written files are deleted.
-- Each file is limited by `MAX_UPLOAD_MB` (413 when exceeded).
+**Watch out for:**
+- **Batch resilience vs. request errors.** Problems with a single paper (an unreadable PDF, a duplicate student in the same upload, an already-imported student, or an unknown `ta_email`) only mark *that item* as `error` or `conflict`—the rest of the batch still goes through. Only request-level mistakes (a malformed CSV, wrong number of PDFs for a combined upload, out-of-bounds/overlapping page ranges, or `round_robin` with zero active TAs) fail the whole request with `422`.
+- **Safe storage keys.** Uploaded filenames are never used as filesystem paths; each saved PDF gets a server-generated key (`submissions/{exam}/{uuid}.pdf`).
+- **Clean rollbacks.** If saving fails partway through `dry_run=false`, the database transaction rolls back and any PDFs already written during that request are deleted.
+- **Upload size cap.** Each individual file must stay within `MAX_UPLOAD_MB` or the request returns `413`.
 
 ---
 
 ## 4. Grading pipeline
 
-What happens to one `queued` submission (`api/app/jobs/queue.py`, `api/app/grader/*`, `api/app/claude_runner.py`).
+Once a submission is `queued`, a background worker picks it up and coordinates with the isolated `claude` container to produce structured per-question grades (`api/app/jobs/queue.py`, `api/app/grader/*`, `api/app/claude_runner.py`).
+
+The work is intentionally split across two containers: the **worker** owns the database, storage, and PDF rendering, while the **`claude` container** is the only place that holds the Claude Code CLI and its credentials.
 
 ```mermaid
 sequenceDiagram
@@ -222,26 +228,17 @@ sequenceDiagram
     end
 ```
 
-Design points:
-- **Only the `claude` container has the CLI and the credentials.** The runner builds the CLI flags itself
-  (`build_command` in `grader/claude_cli.py`); a caller can choose the model and send files but cannot add
-  flags such as shell access.
-- **Retries are for bad output, not for infrastructure.** Schema or consistency problems are retryable and
-  the reason is fed back to the model; timeouts, non-zero exits and `is_error` results fail immediately.
-- **No open transaction during the model call**, which can take minutes.
-- **Negative marking is allowed.** A question's score may be between minus `max_points` and `max_points`; the check
-  in `check_result` rejects anything outside that, and a retryable rejection is fed back to the model.
-- **Feedback and reviewer note are separate.** `feedback` is the layout the student sees; the optional `note` (stored as
-  `ai_note`) is for the TA only and is never exported.
-- **AI output is never overwritten by TAs**: it lands in `ai_*` columns; TA edits go to `final_*`.
-- A regrade deletes the old `Page`/`Grade` rows and writes new ones; `GradingRun` rows accumulate as history.
-
----
+**Why it is designed this way:**
+- **Strict isolation around the CLI.** Only the `claude` container has the CLI and credentials. The runner builds the CLI flags itself (`build_command` in `grader/claude_cli.py`), so callers can choose a model and attach files, but can never pass arbitrary flags like shell access.
+- **Retries fix bad model output, not broken infrastructure.** Schema or consistency failures (e.g., missing a page, inventing a question ID, or returning an out-of-range score) are retryable: the rejection reason is appended to the prompt and tried again up to `GRADER_MAX_ATTEMPTS`. Timeouts, non-zero CLI exits, and `is_error` results fail immediately so a broken setup doesn't stall the queue.
+- **No database transaction held during the LLM call.** A model call can take minutes; releasing the DB transaction right after rendering keeps connection pools and locks free.
+- **Negative marking is supported.** Each question's score must fall between `-max_points` and `+max_points`. Anything outside that range fails `check_result` and triggers a retry with feedback.
+- **Student feedback and TA notes are separate.** `feedback` is the text meant for the student (and exported), while the optional `note` (stored in `ai_note`) is strictly for the TA reviewer and is never exported.
+- **AI output is immutable.** Claude's output lands in `ai_*` columns, and TA edits always go into `final_*` columns. A regrade replaces old `Page` and `Grade` rows with fresh ones, while `GradingRun` rows are kept as an audit history.
 
 ### Auto-split of a combined PDF
 
-`POST /exams/{id}/imports/auto-split` stages the PDF; a worker thread then runs `queue.process_split`
-(`api/app/jobs/queue.py`, `grader/claude_cli.py: propose_split`, `pdf/__init__.py: contact_sheets`).
+When you upload a large scan of many students' papers without knowing the page boundaries in advance, `POST /exams/{id}/imports/auto-split` stages the PDF and queues a split job. A worker thread then runs `queue.process_split` (`api/app/jobs/queue.py`, `grader/claude_cli.py: propose_split`, `pdf/__init__.py: contact_sheets`) to figure out where each student's paper starts and ends.
 
 ```mermaid
 flowchart TD
@@ -261,15 +258,16 @@ flowchart TD
     G -- gives up --> L["Job failed with the message; the admin can retry"]
 ```
 
-Why contact sheets in one message: the old approach told the CLI to open each page with its Read tool, one model round-trip
-per page (160 for a 158-page scan, over two minutes even in a clean test and far longer under load, and past the context
-window). Measured on a 158-page test PDF with Haiku: per-page reads 131 s and $0.25; all pages inline 32 s and $0.22;
-contact sheets 26 s and a few cents.
+**Why contact sheets in a single message?** The earlier approach asked the CLI to open each page one at a time using its `Read` tool—meaning one model round-trip per page (around 160 turns for a 158-page scan, over two minutes even in ideal conditions, and easy to blow past the context window). By cropping only the top header region (`SPLIT_TOP_FRACTION`) where names and roll numbers live and packing ~6 tiles onto each contact sheet, everything fits cleanly in a couple of turns. Measured on a 158-page test PDF with Haiku:
+- Per-page reads: **131 s** and **$0.25**
+- All pages inline: **32 s** and **$0.22**
+- Contact sheets: **26 s** and **a few cents**
+
+---
 
 ## 5. Review and edit conflicts
 
-Several TAs may be assigned to one paper. Each grade carries a `version`; an edit must quote the version it
-read (compare-and-set in `routes/review.py: update_grade`).
+Multiple TAs can be assigned to the same paper, so two browsers might easily have the same question open at once. To prevent one TA from silently overwriting another's work, every grade carries a `version` integer and updates use optimistic locking (compare-and-set in `routes/review.py: update_grade`): your save only succeeds if the grade in Postgres still has the version you loaded.
 
 ```mermaid
 sequenceDiagram
@@ -298,7 +296,7 @@ sequenceDiagram
     API-->>B: 200 grade 42, version 5
 ```
 
-The edit rules:
+When a `PATCH /grades/{id}` arrives, the API checks access, submission status, score bounds, and version in this order before deciding whether the grade is `reviewed` or `overridden`:
 
 ```mermaid
 flowchart TD
@@ -317,14 +315,15 @@ flowchart TD
     R2 --> OUT
 ```
 
+Notice that a TA who tries to edit a paper that doesn't exist gets the **exact same `404`** as a TA who tries to edit a paper assigned to someone else, so the API never leaks whether another submission exists.
+
 ---
 
 ## 6. Request path and authentication
 
-The browser only ever talks to the gateway. Caddy runs the Coraza WAF, then Tinyauth's `forward_auth` (login against LDAP, optionally Google), which only lets
-signed-in people through. `web` serves pages and proxies `/api/*` to the API over the private network, so the session cookie is same-origin and the API need not be public.
-**The API decides who is calling by asking Tinyauth**, with the visitor's own cookie; it never trusts an identity header. See
-[how-it-runs.md](how-it-runs.md#single-sign-on).
+The browser only ever talks to the gateway (`caddy`), which enforces the Coraza WAF and Tinyauth's `forward_auth` before anything reaches the app. Behind the gateway, `web` serves Astro pages and proxies `/api/*` to the FastAPI `api` over the private network—keeping the session cookie same-origin and keeping the API off the public internet.
+
+Crucially, **the API never trusts an identity header** (like `Remote-Email`). Instead, it asks Tinyauth directly who owns the visitor's session cookie. See [how-it-runs.md](how-it-runs.md#single-sign-on) for the full SSO configuration.
 
 ```mermaid
 sequenceDiagram
@@ -364,22 +363,17 @@ sequenceDiagram
     W-->>B: same status, headers and body
 ```
 
-Authentication facts:
-- **There is no session of the API's own** (no login endpoint, no password, no JWT). The cookie is Tinyauth's; the API forwards the `Cookie` header and trusts only Tinyauth's reply,
-  cached per cookie for a few seconds (`TINYAUTH_CACHE_SECONDS`), so signing out or leaving the groups takes effect within seconds. Several domains have several Tinyauth instances; the
-  API picks the one for the host the person used (`TINYAUTH_INSTANCES`).
-- A header such as `Remote-Email` on a request is ignored. Before, the API believed it because only the gateway could reach it; now even something else on the private network can't pose as someone.
-- **Roles:** `admin` (everything) and `ta` (only submissions they are assigned to), from LDAP groups. Scoping lives in one
-  place, `visible_submissions` in `routes/submissions.py`. Inaccessible items return **404**, not 403.
-- **CSRF:** an origin check in the web middleware (`web/src/lib/csrf.ts`). A write must carry an
-  `Origin` naming the host the server was addressed with, and that host must be in `ALLOWED_HOSTS`, which is read at
-  runtime (see [how-it-runs.md](how-it-runs.md#allowed_hosts)). Form-like and content-type-less writes are held to
-  this; JSON is not, because a cross-site page can't send it without a CORS preflight the server never approves.
-  Body-less POSTs from the UI send `Content-Type: application/json` for that reason.
+**Key security details:**
+- **No app-owned sessions.** The API has no login endpoint, no password store, and no JWT of its own. It forwards the browser's `Cookie` header to Tinyauth and trusts only Tinyauth's reply, cached per cookie for a few seconds (`TINYAUTH_CACHE_SECONDS`) so logouts and group removals take effect almost immediately. When serving multiple domains, each domain has its own Tinyauth instance and the API picks the matching one via `TINYAUTH_INSTANCES`.
+- **Spoofed headers are ignored.** Even if something else on the private network sends `Remote-Email`, the API ignores it and verifies the cookie with Tinyauth instead.
+- **Scoping lives in one place.** Roles (`admin` and `ta`) come from LDAP groups. TAs can only see submissions assigned to them, enforced through `visible_submissions` in `routes/submissions.py`. Anything outside their scope returns **`404`**, not `403`.
+- **CSRF protection.** The web middleware (`web/src/lib/csrf.ts`) requires form-like or content-type-less non-GET requests to carry an `Origin` matching the addressed host, and that host must be listed in `ALLOWED_HOSTS` (read at runtime—see [how-it-runs.md](how-it-runs.md#allowed_hosts)). JSON requests are exempt because a cross-site page cannot send them without a CORS preflight the server never approves; for that reason, body-less `POST`s from the UI send `Content-Type: application/json`.
 
 ---
 
 ## 7. Claude login and readiness
+
+Because the `claude` container starts cleanly even without credentials, its Docker/Podman health check only checks *liveness* (`GET /health`). Real grading readiness depends on whether an OAuth token or API key is configured in `.env`.
 
 ```mermaid
 flowchart TD
@@ -398,17 +392,13 @@ flowchart TD
     R --> OK
 ```
 
-How readiness is computed: the API asks the provider (`GET /grader/status`, admin only) → the runner's
-authenticated `GET /status` → `claude auth status --json`. It is *ready* if `loggedIn` is true **or**
-`ANTHROPIC_API_KEY` is set in the container. A grading attempt without a login fails with a message that
-names the fix instead of an empty error.
+**How readiness is checked:** when an admin loads the Exams page, the API calls `GET /grader/status` → the runner's authenticated `GET /status` → `claude auth status --json`. The grader counts as *ready* if `loggedIn` is true **or** `ANTHROPIC_API_KEY` is set in the container. If someone triggers grading before logging in, the job fails with an actionable message naming `./run.sh claude-token` rather than a vague error—and once logged in, *Grade all* picks them right back up.
 
 ---
 
 ## 8. Restarts and recovery
 
-What happens when the host, the container engine or a single container goes down and comes back. Data lives in
-host folders under ./data (bind mounts), so it is never in the container itself.
+All persistent state lives in host folders under `./data` (bind mounts), not inside containers. That means containers can be crashed, stopped, or recreated freely without losing committed database rows, PDFs, or TLS certificates.
 
 ```mermaid
 flowchart TD
@@ -432,20 +422,18 @@ flowchart TD
     R3 --> R4["Interrupted papers are graded again<br/>one more model call per interrupted paper"]
 ```
 
-What this guarantees and what it doesn't:
-- **Committed data survives** every case above, including a hard kill of Postgres (verified by killing it mid-write:
-  no acknowledged row was lost).
-- **A paper that was being graded is graded again.** Nothing is half-saved: results are written in one transaction
-  at the end. The interrupted model call is paid for twice.
-- **Unsaved work in a browser is lost** (a grade edit that was typed but not saved, an upload in flight).
-- Shutdown behaviour is tuned so restarts are fast: Postgres gets `SIGINT` (fast shutdown) and `web` runs under an
-  init process so it obeys `SIGTERM`.
+**What survives and what doesn't:**
+- **Committed data always survives**, including a hard kill of Postgres (tested by killing it mid-write: zero acknowledged rows lost).
+- **Interrupted grading jobs simply re-run.** Because results are written in a single transaction at the end of a grading call, nothing is ever half-saved. The only cost of a crash mid-grade is paying for one extra model call for that paper.
+- **Unsaved browser state is lost** (for example, a grade edit typed into the form but not yet saved, or a file upload still in flight).
+- Shutdown signals are tuned for quick restarts: Postgres receives `SIGINT` (fast shutdown), and `web` runs under an init process so it obeys `SIGTERM`.
+- On **rootless Podman**, automatic restart after a host reboot requires lingering enabled and `podman-restart.service`.
 
 ---
 
 ## 9. Signing in with the gateway
 
-What happens from typing the address to seeing the app. `caddy` is the only published service; everything behind it is on a private network.
+`caddy` is the only service published on a host port; everything else sits behind it on a private container network. This diagram traces a user's first visit—from typing the URL to landing on their queue.
 
 ```mermaid
 sequenceDiagram
@@ -480,7 +468,7 @@ sequenceDiagram
     W-->>B: the page (My queue)
 ```
 
-Failure branches, all decided by the API on every request (LDAP answers are cached ~30 s):
+The API re-evaluates access on every request (with LDAP answers cached for about 30 seconds). Here is how each failure or group outcome behaves:
 
 | Situation | Result |
 |---|---|
@@ -492,19 +480,23 @@ Failure branches, all decided by the API on every request (LDAP answers are cach
 | LLDAP unreachable | 503 "temporarily unavailable" |
 | WAF rule matched | 403 from Caddy before anything else sees the request |
 
-Logging out: the app's **Log out** button calls `POST /auth/logout`, which ends the Tinyauth session and clears its cookie, then returns to the app; the gateway redirects the now signed-out visitor to the login screen with the app as the return address. The app keeps no session of its own.
+**Logging out:** clicking **Log out** calls `POST /auth/logout`, which terminates the Tinyauth session and clears its cookie before returning to the app. On the next load, the gateway naturally bounces the signed-out visitor back to the login screen with the app as the return URL. Because the app keeps no session of its own, there is nothing else to clear.
 
 ---
 
 ## 10. People and roles
 
-What each role sees is one table, `api/app/permissions.py` (`GET /auth/me` returns it as `permissions`): admins everything; TAs the Exams page and,
-inside an exam they are assigned to, a **read-only** Papers tab (marks, status, assigned TAs; no review links or edits, but PDF downloads of their own papers, with the per-paper download icon shown only on papers assigned to them), the Rubric (display only) and the
-**Overview** tab (papers graded/reviewed, mean, standard deviation, histograms with a selectable bar width, CSV export). The exam tabs are Papers, Rubric, Upload, Overview, Advanced;
-each is a `tab.*` permission, hidden in the UI and refused by the API without it, and changing anything needs a separate permission (`papers.manage`, `rubric.edit`).
-An admin can **lock an exam** (Advanced tab, `ta_locked`): TAs then cannot grade it: its papers leave their queue and grade edits are refused (403), but they can still view the exam and its papers and download them. Papers, grades and the grading queue stay untouched; unlocking restores grading.
+Permissions live in a single table in `api/app/permissions.py` (returned as `permissions` from `GET /auth/me`), so the UI and API stay aligned:
 
-Accounts live in LLDAP. The app's `users` table is only a cache that papers, grades and assignments point at.
+- **Admins** have access to everything.
+- **TAs** see the Exams page and, for any exam they are assigned to:
+  - A **read-only** Papers tab (marks, status, assigned TAs; no review links or edits, though they can download PDFs for papers assigned to them—the per-paper download icon only appears on their own papers).
+  - The **Rubric** tab (display only).
+  - The **Overview** tab (papers graded/reviewed, mean, standard deviation, histograms with a selectable bar width, and CSV export).
+- Every exam tab (Papers, Rubric, Upload, Overview, Advanced) is gated by its own `tab.*` permission—hidden in the UI and refused by the API without it. Modifying anything requires a separate action permission (`papers.manage`, `rubric.edit`).
+- **Locking an exam:** from the Advanced tab, an admin can set `ta_locked`. TAs can still view the exam, its papers, and download their PDFs, but its papers leave their queue and grade edits are refused with `403`. Existing papers, grades, and the grading queue remain untouched; unlocking restores grading immediately.
+
+LLDAP is the single source of truth for accounts. The app's `users` table is just a local cache so papers, grades, and assignments have stable foreign keys to point at.
 
 ```mermaid
 flowchart TD
@@ -528,7 +520,7 @@ flowchart TD
 
 ## 11. Moving users from an older install (manual)
 
-Installs that used the app's own password login have their own users. Nothing is migrated automatically; you run `./run.sh migrate-passwords` when ready.
+Older installs that used the app's built-in password login (`AUTH_MODE=local`) keep their users inside Postgres. Upgrading to the gateway/LLDAP stack **never migrates users automatically**—your existing rows stay untouched until you explicitly run `./run.sh migrate-passwords`.
 
 ```mermaid
 flowchart TD
@@ -543,5 +535,8 @@ flowchart TD
     R4 --> R5["First sign-in: matched by email to the old row<br/>-> same papers, grades and review history"]
 ```
 
-Notes: it can be run again at any time (existing LDAP users are updated, not duplicated); a user whose email equals `BOOTSTRAP_ADMIN_EMAIL` is
-skipped because the built-in `admin` already carries it; `up`, `restart` and resets never run it; inactive users are not exported.
+**Good to know:**
+- The command is safe to re-run at any time—existing LDAP users are updated rather than duplicated.
+- Any user whose email matches `BOOTSTRAP_ADMIN_EMAIL` is skipped because the built-in `admin` account already carries it.
+- Normal commands (`up`, `restart`, resets) never run `migrate-passwords` on their own.
+- Inactive users are skipped during export.

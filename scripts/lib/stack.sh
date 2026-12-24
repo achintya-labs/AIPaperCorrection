@@ -9,18 +9,22 @@
 # Two checkouts with the same PROJECT_NAME share container names, so `up` would replace the other one's containers (and `down`, `restart`,
 # `restore` would stop or overwrite them). The containers of project PROJECT must be bind-mounted from THIS checkout's ./data; if the api or
 # database container exists and mounts another folder, it belongs to a different checkout: refuse before anything is pulled or touched.
-project_guard() {
+project_elsewhere() { # project_elsewhere NAME: prints the other folder whose stack is called NAME; nothing when it is free or this folder's
   here=$(pwd -P)
   for pair in api:/data/storage database:/var/lib/postgresql/data; do
-    c="$PROJECT-${pair%%:*}"; dest=${pair#*:}
+    c="$1-${pair%%:*}"; dest=${pair#*:}
     podman container exists "$c" 2>/dev/null || continue
     src=$(podman inspect -f "{{range .Mounts}}{{if eq .Destination \"$dest\"}}{{.Source}}{{end}}{{end}}" "$c" 2>/dev/null || true)
-    [ -n "$src" ] || continue
     case "$src" in
-      "$here"/data/*) ;;
-      */data/*) die "A stack named '$PROJECT' is already on this server and belongs to another folder (${src%/data/*}). Two copies must not share a name: give this one its own, with its own HTTPS_PORT, in .env (PROJECT_NAME=...) before ./run.sh $CMD. Nothing was pulled, stopped or started." ;;
+      ""|"$here"/data/*) ;;
+      */data/*) printf '%s\n' "${src%/data/*}"; return 0 ;;
     esac
   done
+}
+
+project_guard() {
+  other=$(project_elsewhere "$PROJECT")
+  [ -z "$other" ] || die "A stack named '$PROJECT' is already on this server and belongs to another folder ($other). Two copies must not share a name: give this one its own, with its own GATEWAY_PORT, in .env (PROJECT_NAME=...) before ./run.sh $CMD. Nothing was pulled, stopped or started."
 }
 
 retire_legacy_stop() { for c in $LEGACY; do podman stop -t 30 "$c" || true; done; }
@@ -87,7 +91,7 @@ migrate_users() {
     task "Importing them into the user directory" compose_profile migrate run --rm -T --no-deps lldap-import
     step "Done"
     ok "They keep their papers and grades (matched by email on their first sign-in)"
-    hint "Give each person a password in LLDAP: https://lldap.$(env_get DOMAIN)$(port_suffix "$(env_get HTTPS_PORT)"), user ${BD}admin${R}, Users, the person, Modify password"
+    hint "Give each person a password in LLDAP: $DERIVED_LDAP_ADMIN_URL, user ${BD}admin${R}, Users, the person, Modify password"
     note "or let them use Google sign-in (OAUTH_WHITELIST in .env)"
   else
     info "No active users to migrate"
@@ -106,11 +110,11 @@ build_images() {
 }
 
 # sso: SELF-SIGNED certificates, one per domain, made only when that domain has none (an existing certificate is never touched, so a real one
-# you put in place stays). The base domain's lives in gateway/tls/ (wildcard.crt, wildcard.key, tls.caddy; covers <DOMAIN>, auth.<DOMAIN>,
-# lldap.<DOMAIN>); each extra domain's in gateway/tls/<name>/ (the same three files; covers <name> and auth.<name>). Caddy takes each domain's
+# you put in place stays). The primary domain's lives in gateway/tls/ (wildcard.crt, wildcard.key, tls.caddy; covers <PRIMARY_DOMAIN>, auth.,
+# lldap. and every alias, *.<PRIMARY_DOMAIN>); each separate additional domain's in gateway/tls/<name>/ (the same three files; covers <name> and auth.<name>). Caddy takes each domain's
 # certificate through its tls.caddy. (Caddy's own CA would need its root trusted in every browser, and a browser that has met another "Caddy Local
 # Authority" before rejects the new one with "certificate has an invalid signature".) To use a real certificate, replace the three files of that
-# domain (the file names must stay). Certificates of domains removed from EXTRA_DOMAINS are left in place, in case you add them back.
+# domain (the file names must stay). Certificates of domains removed from ADDITIONAL_DOMAINS are left in place, in case you add them back.
 make_cert_in() { # make_cert_in DIR NAME SANS  (DIR under gateway/tls; "" = the base domain's, in gateway/tls itself)
   dir=gateway/tls${1:+/$1}; name=$2; sans=$3
   if [ -f "$dir/wildcard.crt" ] && [ -f "$dir/wildcard.key" ] && [ -f "$dir/tls.caddy" ]; then return 0; fi
@@ -128,16 +132,16 @@ make_cert_in() { # make_cert_in DIR NAME SANS  (DIR under gateway/tls; "" = the 
 }
 
 make_gateway_cert() {
-  d=$(env_get DOMAIN)
+  d=$(primary_domain)
   mkdir -p gateway/tls
   # An install from before per-domain certificates has one certificate that also names the extra domains; .domain recorded them after the
-  # base domain. It still serves the base domain, so only a changed DOMAIN (the first word) makes a new one.
+  # base domain. It still serves the base domain, so only a changed PRIMARY_DOMAIN (the first word) makes a new one.
   if [ -f gateway/tls/.domain ] && [ "$(cut -d' ' -f1 gateway/tls/.domain)" != "$d" ]; then
     rm -f gateway/tls/wildcard.crt gateway/tls/wildcard.key gateway/tls/tls.caddy gateway/tls/.domain
   fi
   make_cert_in "" "$d" "DNS:$d,DNS:auth.$d,DNS:lldap.$d,DNS:*.$d"
   printf '%s\n' "$d" > gateway/tls/.domain
-  for e in $(domain_names "$(normalize_extra_domains "$(env_get EXTRA_DOMAINS)")"); do
+  for e in $(domain_names "$(separate_domains)"); do  # aliases need none: *.<primary> above covers them
     make_cert_in "$e" "$e" "DNS:$e,DNS:auth.$e,DNS:*.$e"
   done
 }
@@ -162,7 +166,7 @@ sso_setup() {
 }
 
 # Stop and remove the containers (the data in ./data is kept). The one-shot containers and the sign-in services of domains that are no longer
-# in EXTRA_DOMAINS are not in the compose files any more, so they are removed here by name, only when they actually exist.
+# in ADDITIONAL_DOMAINS are not in the compose files any more, so they are removed here by name, only when they actually exist.
 do_down() {
   retire_legacy_containers
   step "Stopping"
@@ -178,7 +182,7 @@ do_down() {
 
 # The containers of this project, one line each: green when running (and healthy), yellow while starting or waiting for another, red when stopped.
 show_containers() {
-  podman ps -a --filter name=papergrader --format '{{.Names}}|{{.Status}}' 2>/dev/null | sort | while IFS='|' read -r n st; do
+  podman ps -a --filter "label=io.podman.compose.project=$PROJECT" --format '{{.Names}}|{{.Status}}' 2>/dev/null | sort | while IFS='|' read -r n st; do
     case "$st" in
       *unhealthy*|Exited*|Stopped*|Dead*) col=$RD ;;
       Created*|*starting*|*Paused*) col=$YL ;;
@@ -192,7 +196,7 @@ show_containers() {
 wait_ready() {
   n=$1; i=0
   while [ "$i" -lt "$n" ]; do
-    pending=$(podman ps -a --filter name=papergrader --format '{{.Status}}' 2>/dev/null | grep -cE '^(Created|.*starting)' || true)
+    pending=$(podman ps -a --filter "label=io.podman.compose.project=$PROJECT" --format '{{.Status}}' 2>/dev/null | grep -cE '^(Created|.*starting)' || true)
     [ "$pending" = 0 ] && return 0
     i=$((i+2)); sleep 2
   done
@@ -203,7 +207,7 @@ wait_ready() {
 # one that a container still uses. Nothing happens while any container is stopped or unhealthy, so a bad update can still be rolled back.
 remove_old_images() {
   [ "$PUBLISHED" = 1 ] && [ "$VERSION" != dev ] || return 0
-  if podman ps -a --filter name=papergrader --format '{{.Status}}' | grep -qE 'unhealthy|starting|^(Exited|Stopped|Dead|Created)'; then
+  if podman ps -a --filter "label=io.podman.compose.project=$PROJECT" --format '{{.Status}}' | grep -qE 'unhealthy|starting|^(Exited|Stopped|Dead|Created)'; then
     info "Older images were kept, because not every container is up"
     return 0
   fi
@@ -232,18 +236,19 @@ do_up() {
   if task_try "Waiting for everything to come up" wait_ready 150; then remove_old_images
   else warn "some containers are still starting; check ./run.sh status in a minute"; fi
   show_containers
-  d=$(env_get DOMAIN); p=$(env_get PUBLIC_PORT); [ -n "$p" ] || p=$(env_get HTTPS_PORT)
+  d=$(primary_domain); p=$(public_port)
   step "Ready"
   ok "Open ${BD}https://$d$(port_suffix "$p")${R}"
   note "self-signed certificate: accept the browser warning once for each of $d, auth.$d and lldap.$d"
-  info "Hosts file on every machine that browses to it: <this machine's IP>  $d auth.$d lldap.$d"
-  for item in $(normalize_extra_domains "$(env_get EXTRA_DOMAINS)"); do
+  info "Hosts file on every machine that browses to it: <this machine's IP>  $d auth.$d lldap.$d$(for a in $(alias_domains); do printf ' %s' "$a"; done)"
+  for a in $(alias_domains); do info "Also served at ${BD}https://$a$(port_suffix "$p")${R} (alias: same login as $d)"; done
+  for item in $(separate_domains); do
     e=${item%%:*}; ep=${item#*:}; [ "$ep" != "$item" ] || ep=$p
     info "Also served at ${BD}https://$e$(port_suffix "$ep")${R} (own sign-in portal; sessions are per domain), hosts file: <this machine's IP>  $e auth.$e"
   done
   info "Sign in as ${BD}admin${R}; the password is LLDAP_ADMIN_PASSWORD in .env"
   ag=$(env_get LDAP_ADMIN_GROUP); tg=$(env_get LDAP_TA_GROUP)
-  info "People are managed at https://lldap.$d$(port_suffix "$p"): put them in ${ag:-papergrader_admins} (admins) or ${tg:-papergrader_tas} (TAs)"
+  info "People are managed at $DERIVED_LDAP_ADMIN_URL: put them in ${ag:-papergrader_admins} (admins) or ${tg:-papergrader_tas} (TAs)"
   if [ -z "$(env_get CLAUDE_CODE_OAUTH_TOKEN)" ] && [ -z "$(env_get ANTHROPIC_API_KEY)" ]; then
     hint "Claude has no credentials yet: ./run.sh claude-token prints a token for .env (CLAUDE_CODE_OAUTH_TOKEN), or set ANTHROPIC_API_KEY; then ./run.sh restart"
   fi
@@ -251,7 +256,7 @@ do_up() {
 }
 
 pending_notice() {
-  old=""; for v in $OLD_VOLUMES; do ! volume_exists "$v" || old="$old $v"; done
+  old=""; [ "$PROJECT" != papergrader ] || for v in $OLD_VOLUMES; do ! volume_exists "$v" || old="$old $v"; done  # only the default project had volumes
   [ -z "$old" ] || {
     step "Action needed"
     warn "Old podman volumes are still on this machine:$old"

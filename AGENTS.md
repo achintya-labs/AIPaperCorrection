@@ -34,7 +34,7 @@ Request path: browser -> Caddy (WAF) -> Tinyauth login (LDAP or Google) -> Astro
 - Web: `cd web && npx tsc --noEmit -p . && npm test` (node's built-in runner, `src/lib/*.test.ts`); `npm run build` to check the Astro build.
 - OpenAPI: `.venv/bin/python scripts/export-openapi.py` regenerates `docs/openapi.json` (`--check` verifies). Whole commit gate: `./run.sh dev test` (= `scripts/precommit.sh --all`).
 - Anything touching podman (`./run.sh up|status|logs|compose ...`) must run outside a sandbox. `./run.sh logs <svc>` follows; one-shot: `./run.sh compose logs --tail 80 <service>`.
-  Compose service names: `db api worker claude web caddy tinyauth lldap` (and `tinyauth-<domain-with-dashes>` per extra domain).
+  Compose service names: `db api worker claude web caddy tinyauth lldap` (and `tinyauth-<domain-with-dashes>` per separate additional domain).
 - Don't run the whole suite after every change and never rebuild/redeploy unless asked: run targeted tests for what you touched and say what you did not run.
 
 ## Rules that bite

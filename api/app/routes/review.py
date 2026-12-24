@@ -273,17 +273,26 @@ def complete_review(
     _require_unlocked(db, user, sub)
     if sub.status not in REVIEWABLE:
         raise HTTPException(409, f"Submission is {sub.status.value}; it can't be completed")
-    grades = db.scalars(select(Grade).where(Grade.submission_id == sub.id)).all()
-    if not grades:
+    if not db.scalars(select(Grade).where(Grade.submission_id == sub.id).limit(1)).first():
         raise HTTPException(409, "No grades to review")
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    for g in grades:
-        if g.status == GradeStatus.pending:
-            g.final_score, g.final_feedback = g.ai_score, g.ai_feedback
-            g.status, g.reviewed_by, g.reviewed_at = GradeStatus.reviewed, user.id, now
-            g.version += 1
-    sub.status = SubmissionStatus.reviewed
+    # One conditional UPDATE, not read-then-write: a grade another TA approved or changed meanwhile is no longer pending, so it is
+    # left alone instead of being overwritten with Claude's values.
+    db.execute(
+        update(Grade)
+        .where(Grade.submission_id == sub.id, Grade.status == GradeStatus.pending)
+        .values(
+            final_score=Grade.ai_score,
+            final_feedback=Grade.ai_feedback,
+            status=GradeStatus.reviewed,
+            reviewed_by=user.id,
+            reviewed_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            version=Grade.version + 1,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    sync_status(db, sub.id)
     db.commit()
+    db.refresh(sub)
     return sub
 
 

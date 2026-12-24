@@ -237,3 +237,21 @@ def test_forced_bulk_reevaluation_clears_ta_override_and_reopens_the_paper(stora
         assert q1.reviewed_by is None and q1.reviewed_at is None and q1.ai_score is not None
         assert q2.status == GradeStatus.reviewed  # the other question keeps its review
         assert s.get(Submission, sid).status == SubmissionStatus.ready_for_review
+
+
+def test_failed_reevaluation_of_a_deleted_paper_does_not_crash_the_worker(storage, client):
+    """Deleting a paper does not wait for a question re-evaluation: when that one then fails, nothing may point at the gone paper."""
+    _, sid, grades = graded_paper(storage, client)
+    assert client.post(f"/grades/{grades['1']['id']}/regrade", json={}).status_code == 200
+    with TestSession() as s:
+        claimed = queue.claim_next_regrade(s, "w")
+        assert [g.id for g in claimed] == [grades["1"]["id"]]
+        assert client.delete(f"/submissions/{sid}").status_code == 204
+
+        class Fails(FakeProvider):
+            def _attempt(self, *a, **kw):
+                raise GraderError("model down")
+
+        queue.process_regrade(s, claimed, Fails(), storage, queue.Settings())
+    with TestSession() as s:
+        assert s.query(GradingRun).filter_by(submission_id=sid).count() == 0

@@ -7,7 +7,7 @@
 # First run: ./run.sh up --domain lan.internal --admin-email me@example.edu   (every option is optional and stored in .env)
 #
 # Sign-in is a gateway (Caddy + Coraza WAF + Tinyauth, people stored in LLDAP on Postgres): the only thing published on the network
-# is https://<DOMAIN>:<HTTPS_PORT>. Who may enter, and as what, comes from LLDAP groups. There is no password login in the app itself.
+# is https://<PRIMARY_DOMAIN>:<GATEWAY_PORT>. Who may enter, and as what, comes from LLDAP groups. There is no password login in the app itself.
 #
 # What it does for you, in order:
 #   1. checks that podman is installed and that your user has subuid/subgid ranges (rootless needs them);
@@ -33,13 +33,13 @@ for _lib in output tasks help env update destroy data migrate backup restore dom
 done
 
 # ---------------------------------------------------------------- options and commands
-DOMAIN_ARG=""; ADMIN_EMAIL=""; HTTPS_PORT_ARG=""
+PRIMARY_DOMAIN_ARG=""; ADMIN_EMAIL=""; GATEWAY_PORT_ARG=""  # first-run values from the command line (stored in .env)
 CMD=""; REST=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --admin-email) [ $# -ge 2 ] || die "--admin-email needs a value"; ADMIN_EMAIL=$2; shift 2 ;;
-    --https-port) [ $# -ge 2 ] || die "--https-port needs a value"; HTTPS_PORT_ARG=$2; shift 2 ;;
-    --domain) [ $# -ge 2 ] || die "--domain needs a value"; DOMAIN_ARG=$2; shift 2 ;;
+    --https-port) [ $# -ge 2 ] || die "--https-port needs a value"; GATEWAY_PORT_ARG=$2; shift 2 ;;
+    --domain) [ $# -ge 2 ] || die "--domain needs a value"; PRIMARY_DOMAIN_ARG=$2; shift 2 ;;
     --extra-domains) die "--extra-domains is now a command: ./run.sh domains set A,B   (or: domains add D, domains remove D, domains list)" ;;
     --auth-mode|--host) die "$1 is gone: the app's own password login (AUTH_MODE=local) was removed. Sign-in is the gateway now. If this install used passwords, run ./run.sh migrate-passwords once." ;;
     -h|--help) show_help "$CMD"; exit 0 ;;
@@ -137,34 +137,27 @@ COMPOSE_FILES=""  # becomes "-f docker-compose.yml -f docker-compose.domains.yml
 compose() { "$PC" -p "$PROJECT" $COMPOSE_FILES "$@"; }
 compose_profile() { p=$1; shift; "$PC" -p "$PROJECT" $COMPOSE_FILES --profile "$p" "$@"; }  # the one-shot containers (setup, migrate)
 
-[ -f .env ] || make_env
+[ ! -f .env ] || migrate_env_names  # older setting names (DOMAIN, EXTRA_DOMAINS, HTTPS_PORT ...) -> today's, before anything reads them
+if [ ! -f .env ]; then make_env
+elif [ -z "$(env_get LLDAP_JWT_SECRET)" ] && ! had_data_before_sso; then complete_new_env  # written by hand before the first run
+fi
 
 # PROJECT_NAME (.env, default papergrader): the compose project and the prefix of every container name. A second copy of the stack on the same
-# server (same user) needs its own, plus its own HTTPS_PORT. The default keeps the names of existing installs.
+# server (same user) needs its own, plus its own GATEWAY_PORT. The default keeps the names of existing installs.
 PROJECT=$(env_get PROJECT_NAME); PROJECT=${PROJECT:-papergrader}
 case "$PROJECT" in [a-z0-9]*) ;; *) die "PROJECT_NAME in .env must start with a lowercase letter or digit (found '$PROJECT')" ;; esac
 case "$PROJECT" in *[!a-z0-9-]*) die "PROJECT_NAME in .env may only hold lowercase letters, digits and - (found '$PROJECT')" ;; esac
-case "$CMD" in up|down|restart|domains|backup|restore) project_guard ;; esac  # not while another folder's stack has this name
+case "$CMD" in up|down|restart|domains|backup|restore|self-destruct) project_guard ;; esac  # not while another folder's stack has this name
 
 upgrade_env
-
-# PUBLIC_PORT: people reach the base domain on a port other than HTTPS_PORT (a proxy in front of the gateway). The URLs that go to browsers
-# (the LLDAP link, the portal Tinyauth redirects to) must then use it. Only rewritten while PUBLIC_PORT is set.
-if [ -n "$(env_get PUBLIC_PORT)" ]; then
-  pp=$(env_get PUBLIC_PORT); d=$(env_get DOMAIN)
-  case "$pp" in *[!0-9]*) die "PUBLIC_PORT in .env must be a port number (found '$pp')" ;; esac
-  sfx=$(port_suffix "$pp")
-  setenv AUTH_URL "https://auth.$d$sfx"
-  setenv LDAP_ADMIN_URL "https://lldap.$d$sfx"
-fi
 
 # LOGIN_BACKGROUND is a web address, not a file path: "./backgrounds/x.webp" would be read relative to the login page. Make it absolute.
 case "$(env_get LOGIN_BACKGROUND)" in
   ./*) cfg_step; info "LOGIN_BACKGROUND: made absolute ($(env_get LOGIN_BACKGROUND) -> $(env_get LOGIN_BACKGROUND | sed 's|^\.||'))"
        setenv LOGIN_BACKGROUND "$(env_get LOGIN_BACKGROUND | sed 's|^\.||')" ;;
 esac
-sync_allowed_hosts
-render_domains
+render_domains          # gateway/sites/domains.caddy and docker-compose.domains.yml from ADDITIONAL_DOMAINS
+derive_domain_settings  # the portal URL, LLDAP link, Tinyauth map and allowed hosts, exported for compose (never stored in .env)
 ensure_data_dirs  # the bind-mount sources must exist, with the right owners, before podman starts anything
 
 CERTS_MADE=""  # set by make_gateway_cert (scripts/lib/stack.sh)

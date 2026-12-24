@@ -5,11 +5,12 @@ import zipfile
 import fitz
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event, update
 
 from app import pdf as pdf_mod
 
 from app.main import app
-from app.models import Role, Student, Submission, SubmissionStatus, User
+from app.models import Grade, GradeStatus, Role, Student, Submission, SubmissionStatus, User
 from app.storage import LocalStorage, get_storage
 from tests.support import TestSession, client, login  # noqa: F401  (fixture reuse)
 from tests.test_jobs import run, seed
@@ -176,6 +177,36 @@ def test_complete_records_reviewer_and_is_idempotent(env):
     for g in d["grades"]:
         assert g["status"] == "reviewed" and g["final_score"] == g["ai_score"] and g["reviewed_by"] is not None
     assert ta.post(f"/submissions/{env.sid}/complete").status_code == 200
+
+
+def test_complete_does_not_overwrite_an_edit_made_while_it_runs(env):
+    """Another TA overrides Q2 after complete has read the grades but before it writes: the override must survive."""
+    ta = env.as_user("ta@x.io")
+    q2 = detail(ta, env.sid)["grades"][1]
+    fired = []
+
+    def competing_write(state):
+        if fired or not state.is_select or state.statement.column_descriptions[0].get("entity") is not Grade:
+            return None
+        fired.append(True)
+        frozen = state.invoke_statement().freeze()  # complete's read happens (rows fetched) first...
+        state.session.connection().execute(  # ...then the other TA's save lands
+            update(Grade)
+            .where(Grade.id == q2["id"])
+            .values(final_score=5.5, final_feedback="other TA", status=GradeStatus.overridden, version=Grade.version + 1)
+        )
+        return frozen()
+
+    event.listen(TestSession, "do_orm_execute", competing_write)
+    try:
+        assert ta.post(f"/submissions/{env.sid}/complete").status_code == 200
+    finally:
+        event.remove(TestSession, "do_orm_execute", competing_write)
+    assert fired
+    d = detail(ta, env.sid)
+    g = d["grades"][1]
+    assert (g["status"], g["final_score"], g["final_feedback"]) == ("overridden", 5.5, "other TA")
+    assert d["grades"][0]["status"] == "reviewed" and d["status"] == "reviewed"
 
 
 def test_view_pdf_inline_with_byte_ranges(env):

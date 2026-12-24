@@ -38,7 +38,7 @@ hx() { printf '  %s$%s %s\n' "$DM" "$R" "$1"; }
 help_commands() {
   cat <<'LIST'
 Run
-up^[options]^Start or recreate everything. The first run creates .env with fresh random secrets.
+up^[options]^Start or recreate everything. The first run creates .env with fresh random secrets, asking on a terminal for the domain, port and admin email.
 down^^Stop and remove the containers. Your data is kept.
 restart^^Down, then up.
 status^^Show the containers.
@@ -49,7 +49,7 @@ backup^[--db-only|--files-only] [DIR]^Back up the database and the uploaded scan
 restore^[--db-only|--files-only] BACKUP_DIR^Put a backup back (replaces the database and/or the uploaded scans). Asks for a yes; saves what is there first.
 migrate-volumes^^One-time: copy the data out of the old podman volumes into ./data, check it, then delete the volumes.
 self-destruct^^Permanently delete the grader from this machine: containers, data (./data and any old volumes), images and its files. Asks you to type a sentence.
-domains^[subcommand]^Serve the app on more, unrelated domains: list, add D, remove D or set A,B (D may end in :port).
+domains^[subcommand]^Edit ADDITIONAL_DOMAINS (more names for the app): list, add D, remove D or set A,B.
 caddy^FILE^Put a new Caddyfile into the running gateway and reload it (--show prints the live one, --revert undoes).
 compose^ARGS...^Run podman-compose for this project (exec, ps, build ...).
 migrate-passwords^^Only for installs that used the old password login: copy their users into the new user directory.
@@ -78,7 +78,7 @@ show_help() {
       down) _u="down"; _d="Stops and removes the containers. The database and uploads are folders under ./data and stay." ;;
       restart) _u="restart"; _d="Down, then up. Needed after changing domains or the Caddyfile." ;;
       status) _u="status"; _d="Shows every container and whether it is healthy." ;;
-      logs) _u="logs [service]"; _d="Follows the last 200 lines of the logs. Services: api, worker, web, claude, gateway, sso (sso-<domain with dashes> for an extra domain), directory, database. With none, all of them."
+      logs) _u="logs [service]"; _d="Follows the last 200 lines of the logs. Services: api, worker, web, claude, gateway, sso (sso-<domain with dashes> for a separate additional domain), directory, database. With none, all of them."
             _x="logs worker" ;;
       update) _u="update [--check] [VERSION]"
               _d="Release bundles only. Downloads the newest release (or VERSION) with its run.sh and images, which always match, then restarts and removes the older images. --check only says whether a newer release exists."
@@ -86,7 +86,7 @@ show_help() {
       self-destruct) _u="self-destruct"
               _d="PERMANENT. Removes every container, network and image of Paper Grader, the ./data folder (database, uploads, user directory), any old podman volumes, and the files it keeps in this folder, including .env and the certificates. Your backups/ are kept. There is no undo. Works only in a terminal, after you type the sentence it shows. In a git checkout the source code stays." ;;
       domains) _u="domains [list | add NAME[:port] | remove NAME | set A,B]"
-               _d="Extra domains get their own certificate and sign-in portal; sessions are per domain. NAME may end in :port. Each change restarts the stack. set with nothing removes them all."
+               _d="Edits ADDITIONAL_DOMAINS in .env. A name one level below PRIMARY_DOMAIN (grader.<primary>) is an alias: same login and certificate. Any other name is a separate domain with its own certificate and sign-in portal (sessions are per domain); it may end in :port, the port people use there. Each change restarts the stack. set with nothing removes them all."
                _x="domains add grader.other.org" ;;
       caddy) _u="caddy FILE | --show | --revert"; _d="Replaces the running gateway's Caddyfile and reloads it without a restart. --show prints the live one, --revert goes back to the previous one." ;;
       compose) _u="compose ARGS..."; _d="Runs podman-compose with this project's files. Its output stays on stdout, so it can be redirected."
@@ -126,8 +126,8 @@ show_help() {
   done
   hh "FIRST-RUN OPTIONS"
   hp "Stored in .env, so later runs need none of them."
-  hrow "--domain" "D" "Base domain: the app is at D, the sign-in portal at auth.D, user management at lldap.D."
-  hrow "--https-port" "P" "The one published HTTPS port (default 5904; rootless podman can't bind below 1024)."
+  hrow "--domain" "D" "PRIMARY_DOMAIN: the app is at D, the sign-in portal at auth.D, user management at lldap.D."
+  hrow "--https-port" "P" "GATEWAY_PORT: the one HTTPS port published on this machine (default 5904; rootless podman can't bind below 1024)."
   hrow "--admin-email" "E" "The first admin's email."
   hrow "-h, --help" "" "This screen. Also: help COMMAND."
   hh "EXAMPLES"
@@ -136,6 +136,6 @@ show_help() {
   hx "./run.sh domains add grader.other.org"
   hx "./run.sh update --check"
   hh "MORE"
-  hp "Sign-in is a gateway (Caddy + Coraza WAF + Tinyauth, people stored in LLDAP on Postgres). Only https://DOMAIN:HTTPS_PORT is published. Who may enter, and as what, comes from LLDAP groups. Details: docs/how-it-runs.md"
+  hp "Sign-in is a gateway (Caddy + Coraza WAF + Tinyauth, people stored in LLDAP on Postgres). Only https://PRIMARY_DOMAIN:GATEWAY_PORT (and the ADDITIONAL_DOMAINS) is published. Who may enter, and as what, comes from LLDAP groups. Details: docs/how-it-runs.md"
   echo
 }

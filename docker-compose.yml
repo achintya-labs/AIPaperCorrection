@@ -8,10 +8,10 @@ name: ${PROJECT_NAME:-papergrader}
 x-app-env: &app-env
   DATABASE_URL: postgresql+psycopg://grader:${DB_PASSWORD:-grader}@db:5432/grader
   STORAGE_DIR: /data/storage
-  # Who is signed in: the API asks Tinyauth, with the visitor's own session cookie (app/auth/identity.py). Extra domains have their own
-  # Tinyauth: run.sh writes TINYAUTH_INSTANCES ("host=url,...") into .env.
+  # Who is signed in: the API asks Tinyauth, with the visitor's own session cookie (app/auth/identity.py). Each separate additional domain has
+  # its own Tinyauth: run.sh derives the "host=url,..." map from ADDITIONAL_DOMAINS on every run (DERIVED_* values are never in .env).
   TINYAUTH_URL: http://tinyauth:3000
-  TINYAUTH_INSTANCES: ${TINYAUTH_INSTANCES:-}
+  TINYAUTH_INSTANCES: ${DERIVED_TINYAUTH_INSTANCES:-}
   # LLDAP's built-in admin; `migrate-passwords` skips an old user with this email (it would collide with that account)
   BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
   # Who is allowed in, and as what: the LDAP directory (LLDAP)
@@ -148,13 +148,13 @@ services:
         APP_VERSION: ${APP_VERSION:-dev}  # shown in the footer (./run.sh up sets it from git in a checkout; releases bake the tag in)
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/web:${PAPERGRADER_TAG:-local}
     environment:
-      # Hostname(s) users browse to, comma-separated (also "*.example.com"). Read at RUNTIME: changing it
-      # needs only `up -d web`, never a rebuild. Requests from other hosts fail the cross-site check.
-      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      # Hostnames users browse to (the cross-site check refuses form posts addressed to any other host). Derived by run.sh from
+      # PRIMARY_DOMAIN and ADDITIONAL_DOMAINS; read at runtime, so a change needs only a recreate, never a rebuild.
+      ALLOWED_HOSTS: ${DERIVED_ALLOWED_HOSTS:-localhost,127.0.0.1}
       # The browser only talks to this service; it proxies /api/* to the API over the compose network.
       API_INTERNAL_URL: http://api:8000
-      # Where the Admin page links to for managing accounts (the LLDAP UI).
-      LDAP_ADMIN_URL: ${LDAP_ADMIN_URL:-}
+      # Where the Admin page links to for managing accounts (the LLDAP UI): https://lldap.<PRIMARY_DOMAIN>[:port], derived by run.sh.
+      LDAP_ADMIN_URL: ${DERIVED_LDAP_ADMIN_URL:-}
     depends_on:
       api:
         condition: service_healthy
@@ -165,7 +165,7 @@ services:
     # No published port: people come in through the gateway (the `caddy` service).
 
   # ---------------------------------------------------------------------------------------------------------------
-  # The gateway. Nothing else publishes a port. People reach https://<DOMAIN>:<HTTPS_PORT>.
+  # The gateway. Nothing else publishes a port. People reach https://<PRIMARY_DOMAIN>:<GATEWAY_PORT> (or PUBLIC_HTTPS_PORT behind a proxy).
   # Caddy (Coraza WAF + OWASP CRS) -> Tinyauth (login: LDAP users, optional Google) -> web. Users live in LLDAP (Postgres).
   # ---------------------------------------------------------------------------------------------------------------
   caddy:
@@ -175,15 +175,16 @@ services:
       dockerfile: gateway/Dockerfile
     image: ${PAPERGRADER_REGISTRY:-localhost/papergrader}/gateway:${PAPERGRADER_TAG:-local}
     environment:
-      DOMAIN: ${DOMAIN:-lan.internal}
+      # The Caddyfile calls it DOMAIN ({$DOMAIN}): it is PRIMARY_DOMAIN. The additional domains' sites are generated into ./gateway/sites.
+      DOMAIN: ${PRIMARY_DOMAIN:-lan.internal}
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
       # LLDAP user ids (a regex, e.g. admin|alice) allowed to open the LLDAP UI; everyone else gets a 403 page. See gateway/Caddyfile
       LLDAP_ADMIN_USERS: ${LLDAP_ADMIN_USERS:-admin}
     ports:
-      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-5904}:443"
+      - "${GATEWAY_BIND_ADDRESS:-0.0.0.0}:${GATEWAY_PORT:-5904}:443"
     volumes:
       - ./gateway/tls:/etc/caddy/tls:ro,z
-      - ./gateway/sites:/etc/caddy/sites:ro,z  # the sites for EXTRA_DOMAINS, written by run.sh
+      - ./gateway/sites:/etc/caddy/sites:ro,z  # the sites for ADDITIONAL_DOMAINS, written by run.sh
       - ./backgrounds:/srv/backgrounds:ro,z  # login-screen background images, served at /backgrounds/<file> on the login addresses (LOGIN_BACKGROUND)
       - ./data/caddy:/data:z  # Caddy's state (ACME account and certificates); its autosaved config is rebuilt from the Caddyfile and is not kept
     networks: [default, edge]
@@ -194,14 +195,14 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # EXTRA_DOMAINS: run.sh writes one more copy of this service per extra domain into docker-compose.domains.yml (tinyauth-<domain>, each
-  # named papergrader-sso-<domain>, with its own TINYAUTH_APPURL). Keep them in step: a setting added here belongs in render_domains in run.sh too.
+  # ADDITIONAL_DOMAINS: run.sh writes one more copy of this service per SEPARATE additional domain into docker-compose.domains.yml
+  # (tinyauth-<domain>, each named <project>-sso-<domain>, with its own TINYAUTH_APPURL). Aliases of the primary domain use this one. Keep them in step: a setting added here belongs in render_domains in run.sh too.
   tinyauth:
     container_name: ${PROJECT_NAME:-papergrader}-sso
     image: ghcr.io/tinyauthapp/tinyauth:${TINYAUTH_VERSION:-v5.2.0}
     environment:
-      # AUTH_URL is the portal address people use when it is not DOMAIN:HTTPS_PORT (PUBLIC_PORT in .env; run.sh writes it)
-      TINYAUTH_APPURL: ${AUTH_URL:-https://auth.${DOMAIN:-lan.internal}:${HTTPS_PORT:-5904}}
+      # The login portal's address as people type it: https://auth.<PRIMARY_DOMAIN>[:PUBLIC_HTTPS_PORT], derived by run.sh
+      TINYAUTH_APPURL: ${DERIVED_LOGIN_PORTAL_URL:-https://auth.${PRIMARY_DOMAIN:-lan.internal}:${GATEWAY_PORT:-5904}}
       TINYAUTH_AUTH_SECURECOOKIE: "true"
       # The login screen's wording (set LOGIN_TITLE / LOGIN_FORGOT_MESSAGE in .env to change it)
       TINYAUTH_UI_TITLE: ${LOGIN_TITLE:-Paper Grader}
@@ -210,7 +211,7 @@ services:
       TINYAUTH_UI_FORGOTPASSWORDMESSAGE: ${LOGIN_FORGOT_MESSAGE:-Ask the administrator to reset your password.}
       # Optional break-glass local users: user:bcrypt_hash[,user2:hash2] (escape $ as $$ in .env)
       TINYAUTH_AUTH_USERS: ${TINYAUTH_USERS:-}
-      # Optional Google sign-in (redirect URI: https://auth.<DOMAIN>:<HTTPS_PORT>/api/oauth/callback/google)
+      # Optional Google sign-in (redirect URI: https://auth.<PRIMARY_DOMAIN>:<port>/api/oauth/callback/google)
       TINYAUTH_OAUTH_PROVIDERS_GOOGLE_CLIENTID: ${GOOGLE_CLIENT_ID:-}
       TINYAUTH_OAUTH_PROVIDERS_GOOGLE_CLIENTSECRET: ${GOOGLE_CLIENT_SECRET:-}
       TINYAUTH_OAUTH_WHITELIST: ${OAUTH_WHITELIST:-}

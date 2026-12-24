@@ -22,10 +22,19 @@ other_images() { # images of other projects that the stack runs on or is built f
   [ "$PUBLISHED" = 1 ] || podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '^docker\.io/library/(node:22-slim|python:3\.12-slim|caddy:2|caddy:2-builder)$' || true
 }
 
-project_containers() {
-  { podman ps -a --filter label=io.podman.compose.project=papergrader --format '{{.Names}}'
-    podman ps -a --format '{{.Names}}' | grep -E '^papergrader[-_]' || true
+project_containers() { # this project's containers only: another checkout on the same server has its own PROJECT_NAME
+  { podman ps -a --filter "label=io.podman.compose.project=$PROJECT" --format '{{.Names}}'
+    # exact role names (docker-compose.yml container_name), not a bare prefix: project "papergrader-2" also starts with "papergrader-"
+    podman ps -a --format '{{.Names}}' \
+      | grep -E "^$PROJECT-(database|api|worker|claude-runner|web|gateway|sso|sso-.+|directory|directory-db-init|directory-bootstrap|directory-import|claude-token|claude-status)$" || true
+    # names from before container_name existed (papergrader_<service>_1): only the default project ever had them
+    [ "$PROJECT" != papergrader ] || podman ps -a --format '{{.Names}}' | grep -E '^papergrader_' || true
   } | sort -u
+}
+
+old_volumes() { # podman volumes from before ./data: only the default project had them (see legacy_guard)
+  [ "$PROJECT" = papergrader ] || return 0
+  podman volume ls --format '{{.Name}}' | grep '^papergrader_' || true
 }
 
 # What run.sh and the stack put in this folder. In a release folder the bundle's own files go too; in a git checkout the source stays.
@@ -53,8 +62,8 @@ self_destruct() {
   podman ps -a >/dev/null 2>&1 || die "podman is not working (try: podman ps -a); nothing was deleted"
 
   containers=$(project_containers)
-  volumes=$(podman volume ls --format '{{.Name}}' | grep '^papergrader_' || true)
-  networks=$(podman network ls --format '{{.Name}}' | grep -E '^papergrader_(default|edge)$' || true)
+  volumes=$(old_volumes)
+  networks=$(podman network ls --format '{{.Name}}' | grep -E "^${PROJECT}_(default|edge)$" || true)
   ours=$(own_images) || die "could not list the images; nothing was deleted"
   others=$(other_images)
   files=$(project_files)
@@ -75,7 +84,7 @@ self_destruct() {
   step "Deleting"
   failed=0
   for c in $containers; do podman rm -f -t 10 "$c" >/dev/null 2>&1 || ! podman container exists "$c" || { warn "could not remove container $c"; failed=1; }; done
-  podman pod rm -f pod_papergrader >/dev/null 2>&1 || true
+  podman pod rm -f "pod_$PROJECT" >/dev/null 2>&1 || true
   for v in $volumes; do podman volume rm -f "$v" >/dev/null 2>&1 || { warn "could not remove volume $v"; failed=1; }; done
   for n in $networks; do podman network rm "$n" >/dev/null 2>&1 || { warn "could not remove network $n"; failed=1; }; done
   # Stop here if something is left: .env holds the passwords for that data, and run.sh is needed to try again.

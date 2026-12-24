@@ -1,13 +1,16 @@
 # Architecture
 
+This document explains how Paper Grader is put together: which services run in production, where the code lives, how the database is shaped, why key design choices were made, and where the security boundaries sit.
+
 ## What the system does
 
-TAs verify AI-graded, scanned answer sheets. An admin defines a rubric and imports PDFs. Claude transcribes
-each page, works out which questions appear on it, grades every question with feedback, and reports a
-confidence for each page and each grade. TAs then approve or edit those grades; their edits are stored
-separately so the AI's original output is always kept.
+Paper Grader helps teaching assistants (TAs) verify AI-graded, scanned answer sheets. An admin begins by defining a grading rubric and importing student PDFs. In the background, Claude transcribes each page, figures out which questions appear on it, grades every question with feedback, and reports a confidence score for both the page and each grade.
+
+TAs then review the results in the browser, approving scores they agree with or editing the ones that need adjustment. Because human edits are stored separately from Claude's output, the AI's original grading is always preserved for comparison and auditing.
 
 ## Components
+
+The entire stack runs as a single Compose project on one host. Only the gateway (`caddy`) listens on a host port; everything else communicates over an internal container network and shares state through Postgres and a local storage folder.
 
 ```mermaid
 flowchart LR
@@ -49,25 +52,27 @@ flowchart LR
     DEV["Developer / scripts"] -.->|"compose exec / run, no published port"| API
 ```
 
-| Service | Image / code | Responsibility | Holds |
-|---|---|---|---|
-| `caddy` (container `papergrader-gateway`) | `gateway/Dockerfile` (Caddy + Coraza + OWASP CRS), `gateway/Caddyfile` | The **only published port**. WAF first, then Tinyauth `forward_auth` (keeps signed-out people out), then `web`. Serves `<DOMAIN>` (the app), `auth.<DOMAIN>` and `lldap.<DOMAIN>`, and the extra domains | its TLS certificates (`gateway/tls/`) |
-| `tinyauth` (`papergrader-sso`) | `ghcr.io/tinyauthapp/tinyauth` | Login portal; checks LDAP (and optionally Google); **answers the API's "who is this cookie?"** (`/api/context/user`). With `EXTRA_DOMAINS` there is one more instance per extra domain (`papergrader-sso-<domain>`), each with its own cookie | its bind password, Google keys |
-| `lldap` (`papergrader-directory`) | `lldap/lldap` on Postgres | The user directory and its admin UI: users, passwords, the two role groups | its Postgres password, JWT secret, key seed |
-| `papergrader-directory-db-init`, `-bootstrap` | `postgres:16`, `lldap/lldap` | One-shots (profile `setup`) that `./run.sh up` runs with `--rm` before the services above: create the `lldap` role/database; create the read-only account, the two role groups and the built-in admin as an app admin. `-import` (profile `migrate`) runs only on `./run.sh migrate-passwords` | |
-| `web` | `web/` (Astro 5, Node adapter, React 18 islands) | Pages, sign-in notices, role gate for `/admin`, same-origin proxy `/api/*` → `api` | nothing secret |
-| `api` (`papergrader-api`) | `api/` (FastAPI, SQLAlchemy 2, Alembic) | Asks Tinyauth who the visitor is (with their cookie), looks the person up in LDAP for the role, exams/rubrics, import, review, export. Runs migrations on start | DB password, LDAP bind password |
-| `worker` | same image as `api` | Claims queued papers, renders pages, calls the grader, validates and stores results; recovers stale jobs | DB password, runner token |
-| `claude` | `claude/Dockerfile` (Python + Node + Claude Code CLI) | Runs `claude -p` on request, owns the Claude login | Claude credentials, runner token |
-| `db` | `postgres:16` | All state, and the job queue | data |
+Each service has a clear, narrow job and holds only the secrets it needs to do it:
 
-The `api` and `worker` containers never see Claude credentials: `docker-compose.yml` passes them an explicit
-list of variables (`x-app-env`) instead of `env_file`. Both share that one block, so the worker also receives the
-LDAP bind password, which it never uses. Splitting the block would tighten this.
+| Service | Image / code | Responsibility | Secrets / state held |
+|---|---|---|---|
+| `caddy` (container `papergrader-gateway`) | `gateway/Dockerfile` (Caddy + Coraza + OWASP CRS), `gateway/Caddyfile` | The **only published port**. Runs the WAF first, then Tinyauth `forward_auth` (keeping signed-out visitors out), then proxies to `web`. Serves `<PRIMARY_DOMAIN>` (the app), `auth.<PRIMARY_DOMAIN>`, `lldap.<PRIMARY_DOMAIN>`, and any extra domains | Its TLS certificates (`gateway/tls/`) |
+| `tinyauth` (`papergrader-sso`) | `ghcr.io/tinyauthapp/tinyauth` | Login portal that checks LDAP (and optionally Google) and **answers the API's "who is this cookie?"** (`/api/context/user`). When `ADDITIONAL_DOMAINS` is set, there is one extra instance per separate (non-alias) domain (`papergrader-sso-<domain>`), each with its own cookie | Its bind password and Google keys |
+| `lldap` (`papergrader-directory`) | `lldap/lldap` on Postgres | The user directory and its admin UI: manages users, passwords, and the two role groups | Its Postgres password, JWT secret, and key seed |
+| `papergrader-directory-db-init`, `-bootstrap` | `postgres:16`, `lldap/lldap` | One-shot setup containers (profile `setup`) that `./run.sh up` runs with `--rm` before starting the main services: they create the `lldap` role/database, the read-only LDAP account, the two role groups, and the built-in admin as an app admin. `-import` (profile `migrate`) runs only on `./run.sh migrate-passwords` | — |
+| `web` | `web/` (Astro 5, Node adapter, React 18 islands) | Serves pages, sign-in notices, the role gate for `/admin`, and the same-origin proxy from `/api/*` to `api` | Nothing secret |
+| `api` (`papergrader-api`) | `api/` (FastAPI, SQLAlchemy 2, Alembic) | Verifies the visitor with Tinyauth using their cookie, looks up their role in LDAP, and handles exams, rubrics, imports, review, and exports. Runs database migrations on startup | DB password and LDAP bind password |
+| `worker` | Same image as `api` | Claims queued papers, renders pages, calls the grader, validates and stores results, and recovers stale jobs | DB password and runner token |
+| `claude` | `claude/Dockerfile` (Python + Node + Claude Code CLI) | Runs `claude -p` on request and owns the Claude login | Claude credentials and runner token |
+| `db` | `postgres:16` | Stores all application state, the directory database, and the job queue | Data (`data/db`) |
+
+**Secret isolation note:** Neither `api` nor `worker` ever sees Claude credentials. In `docker-compose.yml`, both containers receive an explicit list of environment variables (`x-app-env`) instead of loading the entire `env_file`. Because they currently share that single block, the worker also receives the LDAP bind password even though it never uses it; splitting `x-app-env` into separate blocks would tighten least privilege further.
 
 ## Code map
 
-```
+If you are looking for where a piece of behavior lives, the repository is laid out like this:
+
+```text
 api/app/
   main.py            app, CORS, routers
   permissions.py     role -> permissions table (the one place to change what a role may do); stats.py: mean/std/histogram helpers
@@ -91,6 +96,8 @@ scripts/             export-openapi.py, precommit.sh, setup-dev.sh, ...
 ```
 
 ## Data model
+
+The database is organized around exams and their versioned rubrics. Each student gets one submission per exam, which holds the rendered page images, the shared grade rows (one per question), and an audit trail of every grading attempt. User records mirror the LDAP directory so historical reviews and assignments stay intact even if someone leaves the course.
 
 ```mermaid
 erDiagram
@@ -188,38 +195,56 @@ erDiagram
     SUBMISSIONS ||--o{ GRADING_RUNS : "audit trail"
 ```
 
-Uniqueness: one submission per `(exam, student)`, one grade per `(submission, question)`, one rubric row per
-`(exam, version)`.
+Three uniqueness constraints enforce the core invariants:
+- One submission per `(exam, student)`
+- One grade per `(submission, question)`
+- One rubric row per `(exam, version)`
 
 ## Design decisions
 
-| Decision | Why | Where |
-|---|---|---|
-| **AI output is immutable**: Claude writes `ai_*`, TAs write `final_*` | Disagreements stay measurable; a bad edit never destroys the original | `models`, `routes/review.py` |
-| **Rubrics are versioned**, never edited in place | A grade stays traceable to the exact rubric used; regrading is explicit | `routes/exams.py` |
-| **Several TAs per paper** via `submission_tas`; grade rows are shared | Double-marking without duplicating grades | `models`, `routes/submissions.py` |
-| **Optimistic lock on grades** (`version`) | Two TAs can't silently overwrite each other; loser gets a 409 with the current value | `routes/review.py` |
-| **Postgres is the queue** (`status='queued'` + `SKIP LOCKED`) | No extra service; fine for classroom volumes. Crash recovery: a restarted worker requeues its own jobs at once (`claimed_by`), anyone else's after a timeout (`claimed_at`) | `jobs/queue.py`, `jobs/worker.py` |
-| **LDAP decides, the `users` table is a cache** | Tinyauth says who the visitor is (the API forwards their cookie to it, `auth/identity.py`); the API reads the person's groups from LDAP (`auth/directory.py`), creates/updates the cache row matched by uid or case-insensitive email (`auth/sso.py`) and deactivates it when they leave the groups. Grades and assignments point at the row, so history survives offboarding | `auth/` |
-| **People are never deleted by the app**: leaving the LDAP groups deactivates the cache row | Assignments, grades and review history stay attached to it | `auth/sso.py` |
-| **`GraderProvider` template method** | A new backend implements one method (`_attempt`); validation, retry-with-feedback and persistence are shared | `grader/base.py` |
-| **`ClaudeExecutor` protocol** (`LocalExecutor` / `RemoteExecutor`) | Same provider runs the CLI in-process (dev) or in the dedicated container (default) | `grader/claude_cli.py` |
-| **The runner owns the CLI flags** | A leaked runner token can't be used to give Claude shell access; flags are fixed (`build_command`): read-only `Read` tool, confined to the temp dir, no prompts, no session saved | `grader/claude_cli.py`, `claude_runner.py` |
-| **Prompt-injection stance** | Student text is treated as data; the prompt says so and asks for lowered confidence if a paper tries to instruct the grader | `grader/claude_cli.py: PROMPT` |
-| **Browser → Astro → API proxy** | Same-origin cookie (no CORS), API not public, one TLS endpoint | `web/src/pages/api/[...path].ts` |
-| **Deleting is explicit and guarded**: papers and exams can be deleted by admins; anything holding TA-reviewed work needs `force`, a paper being graded can never be deleted, and rows are locked (`FOR UPDATE`) between the check and the delete so a worker can't claim one in between | Prevents a worker writing results for a paper that no longer exists, and accidental loss of review work. Files are removed after the commit, best effort | `deletion.py`, `routes/submissions.py`, `routes/exams.py` |
-| **Roles map to permissions in one table** (`api/app/permissions.py`); per-exam tabs are `tab.*` permissions, enforced on the API (`require_permission`) and mirrored in the UI from `permissions` on `/auth/me` (`web/src/lib/access.ts`) | A new role is one entry; opening a tab to it opens the endpoints behind it and nothing else. TAs get a read-only view: the Exams page, and inside an assigned exam the Papers, Rubric and Overview tabs (no grading, assignment, edits, deletion, or imports; those are `papers.manage` and `rubric.edit`; TAs may download PDFs of their own papers, `papers.download`). An exam can be locked per exam (`exams.ta_locked`): its papers then leave a TA's queue and the grade-writing endpoints (`review.py`, `_require_unlocked`) refuse TAs, while viewing and downloads keep working. User management and grader status stay `require_admin` | `permissions.py`, `auth/__init__.py`, `routes/*` |
-| **Overview statistics are computed on the server**, over the whole exam, with the same bins for plots and CSV | One implementation of "graded" (Claude's marks) vs "reviewed" (final marks of completed papers), so the page and the export always agree | `routes/overview.py`, `stats.py` |
-| **A TA only sees exams they are assigned to**: `GET /exams` and the rubric are filtered on the server, not just hidden in the UI | Exam names and model answers are not exposed to TAs who don't grade them; the exam selector follows assignments automatically | `routes/exams.py: visible_exams` |
-| **Table search is client-side** (`web/src/lib/search.ts`): all terms must match, case- and accent-insensitive | Lists are classroom-sized and already loaded; it is instant and needs no API. Revisit with server-side search/pagination if a list reaches thousands of rows | `web/src/components/SearchBox.tsx` |
-| **The cross-site check is our own and configured at runtime** (`ALLOWED_HOSTS`), not Astro's build-time one | A published Docker image can't know the deployer's hostname at build time; this makes one image work everywhere. The rule is the same as Astro's, with a host allow-list added, and is unit tested | `web/src/lib/csrf.ts`, `web/src/middleware.ts` |
-| **404 instead of 403** for papers you can't see | Doesn't reveal which ids exist | `routes/submissions.py` |
-| **Auto-split reads contact sheets, not pages** | One model round-trip per page made a 158-page PDF take minutes and overflow the context. The top of ~6 pages per image, all in one message with no tools, takes about half a minute; very long PDFs go in overlapping chunks | `pdf/__init__.py: contact_sheets`, `grader/claude_cli.py: propose_split`, `grader/base.py: merge_chunk_splits` |
-| **One global lock around PyMuPDF** | PyMuPDF is not thread-safe; worker threads and API threadpool both use it | `pdf/__init__.py` |
-| **`Storage` protocol** | Local disk now; S3-style backend later without touching callers | `storage/__init__.py` |
-| **Confidence is a triage signal** | It is the model's self-estimate, not calibrated; the queue sorts by it, nothing is auto-approved | `web/src/components/Queue.tsx` |
+Several architectural choices shape how the system behaves day to day. They are grouped below by area, along with the reasoning behind each one and the files where it lives.
+
+### Grading and data integrity
+
+- **AI output is immutable** (`models`, `routes/review.py`). Claude writes to the `ai_*` columns, while TAs write to `final_*`. Keeping them separate means disagreements remain measurable and a bad edit never destroys the AI's original work.
+- **Rubrics are versioned, never edited in place** (`routes/exams.py`). Every grade stays traceable to the exact rubric version that produced it, and regrading against a newer version is always an explicit action.
+- **Several TAs can share a paper** (`models`, `routes/submissions.py`). Assignments live in `submission_tas` and point to shared grade rows, supporting double-marking without duplicating grades.
+- **Optimistic locking on grades** (`routes/review.py`). Each grade carries a `version` integer so two TAs cannot silently overwrite each other's work; the losing write receives a `409` containing the current grade.
+- **Explicit, guarded deletion** (`deletion.py`, `routes/submissions.py`, `routes/exams.py`). Admins can delete papers and exams, but anything containing TA-reviewed work requires `force`, and a paper currently being graded can never be deleted. Rows are locked with `FOR UPDATE` between the safety check and the delete so a worker cannot claim a paper mid-deletion. Files on disk are removed best-effort after the database commit.
+- **Confidence is a triage signal, not an auto-grader** (`web/src/components/Queue.tsx`). The confidence score is the model's self-estimate and is not calibrated, so the review queue uses it for sorting rather than auto-approving any grades.
+- **Prompt-injection stance** (`grader/claude_cli.py: PROMPT`). Student handwriting and text are treated strictly as untrusted data. The grading prompt explicitly states this and instructs Claude to lower its confidence if an answer sheet attempts to instruct the grader.
+
+### Grader and background jobs
+
+- **Postgres doubles as the job queue** (`jobs/queue.py`, `jobs/worker.py`). Using `status='queued'` with `SKIP LOCKED` avoids running a separate broker service and handles classroom volumes comfortably. For crash recovery, a restarted worker immediately requeues jobs matching its own `claimed_by` ID, while jobs held by any other worker are recovered after a timeout based on `claimed_at`.
+- **`GraderProvider` template method** (`grader/base.py`). Adding a new grading backend only requires implementing one method (`_attempt`); validation, retry-with-feedback, and persistence are shared across providers.
+- **`ClaudeExecutor` protocol** (`grader/claude_cli.py`). `LocalExecutor` and `RemoteExecutor` let the same provider run the Claude Code CLI either in-process during development or inside the dedicated `claude` container (the default).
+- **The runner owns the CLI flags** (`grader/claude_cli.py`, `claude_runner.py`). Even if a runner token were leaked, a caller could not grant Claude shell access. The flags are fixed inside `build_command`: read-only `Read` tool, confined to the temporary directory, no interactive prompts, and no saved session.
+- **Auto-split reads contact sheets instead of individual pages** (`pdf/__init__.py: contact_sheets`, `grader/claude_cli.py: propose_split`, `grader/base.py: merge_chunk_splits`). Sending one model round-trip per page caused a 158-page PDF to take minutes and overflow the context window. Packing the top of roughly six pages per image into a single tool-free message finishes in about half a minute; very long PDFs are processed in overlapping chunks.
+- **One global lock around PyMuPDF** (`pdf/__init__.py`). PyMuPDF is not thread-safe, and both worker threads and the API threadpool invoke it, so all calls go through a single lock.
+- **`Storage` protocol** (`storage/__init__.py`). Abstracting file storage keeps local disk simple today while allowing an S3-style backend later without changing callers.
+
+### Authentication, access control, and roles
+
+- **LDAP decides; the `users` table is a cache** (`auth/`). Tinyauth identifies the visitor (the API forwards their cookie to it in `auth/identity.py`), and the API reads the person's groups from LDAP (`auth/directory.py`). It creates or updates the cache row matched by UID or case-insensitive email (`auth/sso.py`), and deactivates it if they leave the groups.
+- **People are never deleted by the app** (`auth/sso.py`). Leaving the LDAP groups only deactivates the cache row, so assignments, grades, and review history remain attached to it.
+- **One table maps roles to permissions** (`permissions.py`, `auth/__init__.py`, `routes/*`). Per-exam tabs correspond to `tab.*` permissions enforced on the API via `require_permission` and mirrored in the UI from the `permissions` list returned by `/auth/me` (`web/src/lib/access.ts`). Adding a new role is a single entry, and opening a tab to it opens only the endpoints behind that tab:
+  - TAs get a read-only view: the Exams page, and inside an assigned exam the Papers, Rubric, and Overview tabs. They cannot grade, assign, edit, delete, or import (those require `papers.manage` and `rubric.edit`), though they may download PDFs of their own papers (`papers.download`).
+  - Exams can be locked per exam via `exams.ta_locked`. Locked papers leave a TA's queue and grade-writing endpoints (`review.py`, `_require_unlocked`) refuse TAs, while viewing and downloads continue to work.
+  - User management and grader status remain restricted to `require_admin`.
+- **TAs only see exams they are assigned to** (`routes/exams.py: visible_exams`). `GET /exams` and the rubric endpoints are filtered on the server rather than just hidden in the UI, so exam names and model answers are never exposed to TAs who do not grade them, and the exam selector updates automatically with assignments.
+- **Return `404` instead of `403` for hidden papers** (`routes/submissions.py`). Returning `404` avoids revealing which submission IDs exist.
+
+### Web proxy, CSRF, and overview statistics
+
+- **Browser → Astro → API proxy** (`web/src/pages/api/[...path].ts`). Proxying `/api/*` through Astro keeps the session cookie same-origin (no CORS needed), keeps the API off the public internet, and leaves a single TLS endpoint.
+- **Runtime cross-site check** (`web/src/lib/csrf.ts`, `web/src/middleware.ts`). Because a published Docker image cannot know the deployer's hostname at build time, the app uses its own unit-tested CSRF check configured via `ALLOWED_HOSTS` rather than Astro's build-time check. It follows the same rule as Astro with an added host allow-list, so one image works everywhere.
+- **Server-side overview statistics** (`routes/overview.py`, `stats.py`). Statistics are calculated on the server across the whole exam using the same histogram bins for both the plots and the CSV export. Having one implementation of "graded" (Claude's marks) versus "reviewed" (final marks of completed papers) ensures the page and the export always match.
+- **Client-side table search** (`web/src/lib/search.ts`, `web/src/components/SearchBox.tsx`). Searches require all terms to match and are case- and accent-insensitive. For classroom-sized lists that are already loaded in memory, this is instant and avoids extra API calls; revisit with server-side search and pagination if a list ever grows to thousands of rows.
 
 ## Trust boundaries
+
+Understanding who can talk to what—and which containers can read which secrets—makes it easier to reason about the security model.
 
 ```mermaid
 flowchart TB
@@ -250,19 +275,10 @@ flowchart TB
     A --> C
 ```
 
-- Only the front door is published on the network: the **gateway** (HTTPS `:5904`). `web`, `api`, `db`, `lldap`, `tinyauth` and `claude` publish no host port (CI checks that exactly one port is published).
-- **Identity is asked of Tinyauth, not read from the request.** The API forwards the visitor's own `Cookie` header to Tinyauth (`GET /api/context/user`) and believes only
-  its answer, cached for a few seconds per cookie. A forged cookie is "not signed in"; a `Remote-Email` header (or any other) is ignored. Earlier versions trusted headers the gateway added,
-  which was safe only because nothing but the gateway could reach `web`; any other container on the private network could have posed as an admin. Now it can't. The gateway's `forward_auth` still
-  keeps signed-out people from reaching the app at all, and the API's own check is the one that decides who is calling.
-- **People can't edit their own identity.** LLDAP lets every user change their own email and display name, but the app keys on the email, so
-  `lldap.<DOMAIN>` is closed to everyone except the user ids in `LLDAP_ADMIN_USERS` (checked by the gateway against Tinyauth's `Remote-User` after `forward_auth`; this is the one place the gateway still passes an identity header, to LLDAP's own UI).
-  LDAP itself is not published, so the UI is the only write path.
-- **Authorisation is LDAP groups**, re-read every request (cached ~30 s): admins, TAs, or "not enrolled". The app stores no password and has no password login; it only relays a person's own password change to LLDAP (`POST /auth/password`: it binds as that person with the current password, then sends the LDAP password-modify request), unless `PASSWORD_CHANGE_ENABLED=false`.
-- **WAF:** the OWASP Core Rule Set runs before authentication. Exclusions live in `gateway/Caddyfile` and are narrow: the allowed HTTP methods now include PUT, PATCH and DELETE (the app needs them), the two
-  upload routes skip body buffering, and only the free-text JSON fields (rubric text, grade feedback) skip the injection rules; everything else, including
-  URLs, headers, cookies and names, is inspected in full (`scripts/waf-probe.py` checks both directions).
-- Student work is sent to Anthropic (via Claude) for grading. Telemetry, if enabled, exports usage metrics
-  but not prompt text.
-- Untrusted input surfaces: uploaded PDFs/CSV (validated, size-limited, never used as file paths), page
-  content (treated as data), runner requests (authenticated, validated file names/model).
+- **Single exposed port.** Only the **gateway** (HTTPS `:5904`) is published on the network. `web`, `api`, `db`, `lldap`, `tinyauth`, and `claude` publish no host ports, and CI verifies that exactly one port is published.
+- **Identity is verified with Tinyauth, never read from request headers.** The API forwards the visitor's own `Cookie` header to Tinyauth (`GET /api/context/user`) and trusts only Tinyauth's response, cached for a few seconds per cookie. A forged cookie is treated as "not signed in," and any `Remote-Email` (or similar) header is ignored. Earlier versions trusted headers injected by the gateway, which was safe only while nothing else could reach `web`—any other container on the private network could have posed as an admin. Today the gateway's `forward_auth` still blocks signed-out visitors from reaching the app, while the API's own check decides who is actually calling.
+- **Users cannot edit their own identity.** LLDAP allows every user to modify their own email and display name, but the app keys on the email. To prevent self-impersonation, `lldap.<PRIMARY_DOMAIN>` is closed to everyone except the user IDs listed in `LLDAP_ADMIN_USERS` (checked by the gateway against Tinyauth's `Remote-User` after `forward_auth`—the one place the gateway still passes an identity header, to LLDAP's own UI). LDAP itself is not published, so the UI is the only write path.
+- **Authorisation comes from LDAP groups.** Group membership is re-read on every request (cached ~30 s) and resolves to admin, TA, or "not enrolled." The app stores no passwords and has no password login; it only relays a user's own password change to LLDAP (`POST /auth/password`: it binds as that person with their current password and sends the LDAP password-modify request), unless `PASSWORD_CHANGE_ENABLED=false`.
+- **Web Application Firewall (WAF).** The OWASP Core Rule Set runs in front of authentication. Exclusions in `gateway/Caddyfile` are kept narrow: allowed HTTP methods include `PUT`, `PATCH`, and `DELETE` (which the app requires), the two upload routes skip body buffering, and only free-text JSON fields (rubric text, grade feedback) skip the injection rules. Everything else—including URLs, headers, cookies, and names—is inspected in full, and `scripts/waf-probe.py` checks both directions.
+- **External data and telemetry.** Student work is sent to Anthropic (via Claude) for grading. If telemetry is enabled, it exports usage metrics only—never prompt text.
+- **Untrusted input surfaces.** Uploaded PDFs and CSVs are validated, size-limited, and never used as file paths. Page content is treated strictly as data during grading. Runner requests are authenticated and validate both file names and the requested model.

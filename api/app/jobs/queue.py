@@ -1,6 +1,8 @@
 """DB-backed job queue: a submission with status `queued` is a pending grading job."""
 
 import logging
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("worker.queue")
@@ -247,8 +249,45 @@ def claim_next_split(db: Session, worker_id: str | None = None) -> SplitJob | No
     return job
 
 
+SPLIT_HEARTBEAT_SECONDS = 60.0
+
+
+@contextmanager
+def _heartbeat(db: Session, job_id: int, claimed_by: str | None, every: float = SPLIT_HEARTBEAT_SECONDS):
+    """While a split job runs, keep moving its claimed_at forward (in its own session), so recover_stale does not take a long job for an
+    orphaned one. A long PDF is several model calls (claude_cli.propose_split cuts it into chunks), each up to the timeout times the
+    attempts: together far more than the stale cutoff, which is sized for ONE grading call."""
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(every):
+            try:
+                with Session(bind=db.get_bind()) as s:
+                    s.execute(
+                        update(SplitJob)
+                        .where(SplitJob.id == job_id, SplitJob.status == SplitJobStatus.processing, SplitJob.claimed_by.is_(claimed_by) if claimed_by is None else SplitJob.claimed_by == claimed_by)
+                        .values(claimed_at=utcnow())
+                    )
+                    s.commit()
+            except Exception:  # a missed beat only risks a duplicate run later; never kill the job for it
+                log.warning("split job %s: heartbeat failed", job_id, exc_info=True)
+
+    t = threading.Thread(target=beat, name=f"split-{job_id}-heartbeat", daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join()
+
+
 def process_split(db: Session, job: SplitJob, provider: GraderProvider, storage: Storage, settings: Settings) -> None:
     """Render pages and run Claude auto-split for one claimed SplitJob. Never raises."""
+    with _heartbeat(db, job.id, job.claimed_by):
+        _process_split(db, job, provider, storage, settings)
+
+
+def _process_split(db: Session, job: SplitJob, provider: GraderProvider, storage: Storage, settings: Settings) -> None:
     job_id, exam_id, pdf_path = job.id, job.exam_id, job.pdf_path
     allowed_rolls = list(job.allowed_roll_numbers or [])
     roll_names = {k: v for k, v in dict(job.roll_names or {}).items() if v}
@@ -352,7 +391,9 @@ def _regrade_failed(db: Session, grade_ids: list[int], sub_id: int, provider: Gr
         g.regrade_error = msg
         g.regrade_claimed_at = None
         g.regrade_claimed_by = None
-    db.add(GradingRun(submission_id=sub_id, provider=provider.name, model=model, error=f"question re-evaluation: {msg}"))
+    # Deleting a paper does not wait for a question re-evaluation (only for full grading): its history row would point nowhere.
+    if db.get(Submission, sub_id) is not None:
+        db.add(GradingRun(submission_id=sub_id, provider=provider.name, model=model, error=f"question re-evaluation: {msg}"))
     db.commit()
 
 
@@ -363,7 +404,7 @@ def process_regrade(db: Session, grades: list[Grade], provider: GraderProvider, 
     grade_ids = [g.id for g in grades]
     sub_id = grades[0].submission_id
     exam_id = db.scalar(select(Submission.exam_id).where(Submission.id == sub_id))
-    exam = db.get(Exam, exam_id)
+    exam = db.get(Exam, exam_id) if exam_id is not None else None  # None: the paper was deleted meanwhile
     model = (exam.model_override if exam else None) or settings.claude_model
     try:
         numbers = [g.question.number for g in grades]

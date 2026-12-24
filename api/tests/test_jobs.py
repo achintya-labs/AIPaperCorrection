@@ -349,3 +349,23 @@ def test_export_zip_filters(client, storage):
     raw_b, exp_b = client.get(f"/submissions/{b}/raw.pdf"), client.get(f"/submissions/{b}/export.pdf")
     assert raw_b.content == storage.read(f"x{b}.pdf") and exp_b.content != raw_b.content
     assert client.get("/submissions/999/raw.pdf").status_code == 404
+
+
+def test_split_heartbeat_keeps_a_long_job_from_looking_orphaned(storage):
+    """A long PDF is several model calls; while it runs, claimed_at keeps moving so recover_stale leaves it alone."""
+    import time
+
+    from app.models import SplitJob, SplitJobStatus
+
+    exam_id, _ = seed(storage)
+    old = queue.utcnow() - timedelta(hours=1)
+    with TestSession() as s:
+        job = SplitJob(exam_id=exam_id, token="a" * 32, filename="c.pdf", pdf_path="x.pdf", page_count=1,
+                       status=SplitJobStatus.processing, claimed_at=old)
+        s.add(job)
+        s.commit()
+        with queue._heartbeat(s, job.id, None, every=0.02):
+            time.sleep(0.2)
+        s.expire_all()
+        assert s.get(SplitJob, job.id).claimed_at > old
+        assert queue.recover_stale(s, timedelta(minutes=5)) == 0

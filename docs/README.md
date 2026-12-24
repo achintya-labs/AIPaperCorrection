@@ -1,8 +1,8 @@
-# Paper Grader documentation
+# Paper Grader Documentation
 
-TAs verify AI-graded, scanned answer sheets. An admin writes a rubric and imports PDFs; Claude (through the
-Claude Code CLI) transcribes each page, finds which questions are on it, grades every question with feedback
-and reports a confidence; TAs approve or edit. Claude's output is kept untouched alongside the TA's decision.
+Welcome to the Paper Grader docs. The short version of the app: admins upload scanned answer sheets and write a rubric, Claude (via the Claude Code CLI) reads each page and proposes a grade with feedback and a confidence score, and TAs review and approve or adjust each mark. Claude's original output is always kept untouched next to the TA's final decision.
+
+Here is how a request moves through the system:
 
 ```
 browser ─► caddy (WAF) ─► tinyauth (login) ─► web (Astro) ─► api (FastAPI) ─► db (Postgres)
@@ -10,20 +10,24 @@ browser ─► caddy (WAF) ─► tinyauth (login) ─► web (Astro) ─► api
                          lldap (users, groups)         worker ────┘──► claude container ─► Claude Code CLI ─► Anthropic
 ```
 
-## Read in this order
+## Where to start
 
-| Document | Read it to… |
+If you're reading these docs from scratch, this order works well:
+
+| Document | What it covers |
 |---|---|
-| [how-it-runs.md](how-it-runs.md) | start the system, single sign-on and LDAP users, configure it, log Claude in, operate, back up, troubleshoot |
-| [architecture.md](architecture.md) | understand the components, data model, security boundaries and why things are built this way |
-| [workflows.md](workflows.md) | see the flowcharts: lifecycle, submission states, import, grading pipeline, review conflicts, auth path, Claude login, restarts, gateway sign-in, people and roles, user migration |
-| [api.md](api.md) | call the API: conventions, every endpoint, request/response shapes, error cases, curl examples |
-| [openapi.json](openapi.json) | machine-readable API spec (generated) |
-| [development.md](development.md) | set up the repo-local tooling, run tests, understand the commit gate, CI and how images are published |
-| [libraries.md](libraries.md) | find standard libraries that could replace hand-written code or reduce risk |
+| [how-it-runs.md](how-it-runs.md) | Starting the stack, setting up login and LDAP users, configuring `.env`, connecting Claude, backups, upgrades, and troubleshooting |
+| [architecture.md](architecture.md) | The moving parts, database schema, security boundaries, and the reasoning behind the design |
+| [workflows.md](workflows.md) | Step-by-step Mermaid flowcharts for exams, submission states, imports, grading, review conflicts, login, restarts, roles, and user migration |
+| [api.md](api.md) | Every API endpoint with conventions, request/response shapes, error cases, and `curl` examples |
+| [openapi.json](openapi.json) | The generated, machine-readable OpenAPI spec |
+| [development.md](development.md) | Local dev setup, test suites, the pre-commit gate, CI, and how releases and container images are published |
+| [libraries.md](libraries.md) | Optional standard libraries worth considering if you want to replace hand-written code or reduce risk |
 
-## Keeping the docs honest
+## Keeping the docs in sync
 
-- `docs/openapi.json` is generated: `python scripts/export-openapi.py` (add `--check` in CI).
-- `api/tests/test_docs.py` fails if an endpoint is missing from `api.md` or if `openapi.json` is stale.
-- Diagrams are Mermaid text in the Markdown files; edit them in place.
+A few automated checks make sure these docs don't drift from the code:
+
+- `docs/openapi.json` is generated from the FastAPI app—regenerate it with `python scripts/export-openapi.py` (CI runs it with `--check`).
+- `api/tests/test_docs.py` fails if an endpoint is missing from `api.md`, if `api.md` mentions a removed endpoint, if `openapi.json` is stale, or if a relative link breaks.
+- Diagrams are written as plain Mermaid blocks inside the Markdown files, so you can edit them right in place.
